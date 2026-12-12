@@ -58,6 +58,11 @@ const TXN = { receive: 'Received', use: 'Used on work order', return: 'Returned'
 const EVK = { appointment: 'Appointment', time_off: 'Time off', note: 'Note' };
 const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const WO_SEL = 'id, status, scheduled_date, sched_days, est_hours, assigned_to, complaint, customers(name), units(unit_number, year, make, model)';
+const INV_ST = { unpaid: 'Unpaid', overdue: 'Overdue', paid: 'Paid', void: 'Void' };
+const SO_ST = { to_order: 'Needs ordering', ordered: 'Ordered', arrived: 'Arrived', on_wo: 'On work order', cancelled: 'Cancelled' };
+const PO_ST = { draft: 'Draft', ordered: 'Ordered', received: 'Received', cancelled: 'Cancelled' };
+const PAY = { cash: 'Cash', check: 'Check', card: 'Card', other: 'Other' };
+const KIND = { estimate: 'Estimate', declined: 'Declined estimate' };
 
 const state = { me: null, people: [], vendors: [], settings: { shop_name: CFG.shopName, day_hours: 8, work_days: [1, 2, 3, 4, 5] }, pendingScan: null, pendingBarcode: null, scanHandler: null, channel: null, dragging: false, week: null, newWo: null, clock: { shift: null, job: null }, running: new Set(), sheetWeek: null, sheetEmp: null };
 const isStaff = () => !!state.me && ['admin', 'office'].includes(state.me.role);
@@ -65,6 +70,19 @@ const isAdmin = () => state.me?.role === 'admin';
 const personName = id => state.people.find(p => p.id === id)?.full_name || '';
 const unitLabel = u => u ? [u.unit_number ? `Unit ${u.unit_number}` : '', [u.year, u.make, u.model].filter(Boolean).join(' ')].filter(Boolean).join(', ') : '';
 const st = s => `<span class="st st-${esc(s)}"><i></i>${esc(STATUS[s] || s)}</span>`;
+const badge = (k, label) => `<span class="st st-${esc(k)}"><i></i>${esc(label)}</span>`;
+const invKey = i => i.status === 'open' ? (i.due_date && i.due_date < todayStr() && Number(i.balance) > 0 ? 'overdue' : 'unpaid') : i.status;
+const invBadge = i => badge(invKey(i), INV_ST[invKey(i)]);
+const soBadge = o => badge(o.status, o.status === 'on_wo' && o.work_order_id ? `On #${o.work_order_id}` : SO_ST[o.status]);
+const woBadge = w => w.kind && w.kind !== 'job' ? badge(w.kind, KIND[w.kind]) : st(w.status);
+const woWord = w => w.kind === 'estimate' || w.kind === 'declined' ? 'Estimate' : w.counter_sale ? 'Counter sale' : 'Work order';
+// Sales tax the way the invoice will figure it
+function taxOf(parts, labor, exempt) {
+  const rate = Number(state.settings.tax_rate) || 0;
+  if (!rate || exempt) return { rate, taxable: 0, tax: 0 };
+  const taxable = parts.filter(p => p.taxable).reduce((a, p) => a + r2(p.qty * p.unit_price), 0) + labor.filter(l => l.taxable).reduce((a, l) => a + r2(l.hours * l.rate), 0);
+  return { rate, taxable, tax: r2(taxable * rate / 100) };
+}
 const hrs = n => n ? `${qf(n)} h` : '';
 const fmtDur = ms => { const m = Math.max(0, Math.floor(ms / 60000)); const h = Math.floor(m / 60); return h ? `${h} h ${pad(m % 60)} m` : `${m} m`; };
 const fmtClock = s => s ? new Date(s).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
@@ -325,7 +343,7 @@ function pickCustomer() {
   });
 }
 async function pickOpenWO() {
-  const wos = await q(sb.from('work_orders').select('id, status, customers(name), units(unit_number, year, make, model)').in('status', OPEN).order('id', { ascending: false }).limit(200));
+  const wos = await q(sb.from('work_orders').select('id, status, customers(name), units(unit_number, year, make, model)').eq('kind', 'job').in('status', OPEN).order('id', { ascending: false }).limit(200));
   return new Promise(res => {
     let done = false;
     openDialog('Add to which work order?', wos.length ? wos.map((w, i) => `<div class="list-item" data-i="${i}"><div class="grow"><b>#${w.id} ${esc(w.customers?.name)}</b><div class="muted small">${esc(unitLabel(w.units))}</div></div>${st(w.status)}</div>`).join('') : '<p class="empty">No open work orders.</p>',
@@ -439,7 +457,7 @@ async function clockDo(kind, woId) {
   ok({ in: 'Clocked in', out: 'Clocked out', start: `Job clock running on #${woId}`, stop: 'Job clock stopped' }[kind]);
 }
 async function startOptions() {
-  const wos = await q(sb.from('work_orders').select('id, scheduled_date, assigned_to, customers(name), units(unit_number, year, make, model)').in('status', OPEN).order('id', { ascending: false }).limit(150));
+  const wos = await q(sb.from('work_orders').select('id, scheduled_date, assigned_to, customers(name), units(unit_number, year, make, model)').eq('kind', 'job').in('status', OPEN).order('id', { ascending: false }).limit(150));
   const t = todayStr(), cur = state.clock.job?.work_order_id;
   const mine = w => w.assigned_to === state.me.id && w.scheduled_date && w.scheduled_date <= t;
   return wos.filter(w => w.id !== cur).sort((a, b) => Number(mine(b)) - Number(mine(a)))
@@ -542,8 +560,10 @@ async function loadLookups() {
 }
 const NAV = () => [
   ['home', 'Dashboard', 'dashboard'], ['schedule', 'Schedule', 'schedule'], ['workorders', 'Work orders', 'workorders'],
+  ...(isStaff() ? [['invoices', 'Invoices', 'invoices'], ['orders', 'Parts orders', 'orders']] : []),
   ['time', 'Time clock', 'clock'], ['inventory', 'Inventory', 'inventory'], ['scan', 'Scan', 'scan'], ['customers', 'Customers', 'customers'],
   null,
+  ...(isStaff() ? [['reports', 'Reports', 'reports']] : []),
   ...(isAdmin() ? [['employees', 'Employees', 'employees']] : []),
   ...(isStaff() ? [['import', 'Import', 'import']] : []),
   ['account', 'Account', 'account'],
@@ -563,7 +583,8 @@ function renderShell() {
 
 /* ---------- router ---------- */
 let routeToken = 0;
-const navGroup = n => ({ item: 'inventory', 'new-item': 'inventory', wo: 'workorders', 'new-wo': 'workorders', customer: 'customers' }[n] || n);
+const navGroup = n => ({ item: 'inventory', 'new-item': 'inventory', wo: 'workorders', 'new-wo': 'workorders', 'new-est': 'workorders', customer: 'customers', invoice: 'invoices', po: 'orders' }[n] || n);
+const STAFF_ONLY = ['import', 'new-item', 'invoices', 'invoice', 'orders', 'po', 'reports'];
 const live = t => t === routeToken;
 function dropChannel() { if (state.channel) { sb.removeChannel(state.channel); state.channel = null; } }
 async function route() {
@@ -575,7 +596,7 @@ async function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || 'home';
   const m = h.match(/^(.*?)(?:-(\d+))?$/);
   let name = m[1], id = m[2] ? Number(m[2]) : null;
-  if (!ROUTES[name] || (name === 'employees' && !isAdmin()) || ((name === 'import' || name === 'new-item') && !isStaff())) { name = 'home'; id = null; }
+  if (!ROUTES[name] || (name === 'employees' && !isAdmin()) || (STAFF_ONLY.includes(name) && !isStaff())) { name = 'home'; id = null; }
   $$('#nav a, #tabbar a').forEach(a => a.classList.toggle('on', a.dataset.r === navGroup(name)));
   const token = ++routeToken;
   document.body.classList.add('busy');
@@ -606,14 +627,15 @@ function evChip(e) {
 /* ---------- Dashboard ---------- */
 async function viewHome(_, token) {
   const t = todayStr();
-  const [statuses, recent, events, unsched, low, status, jobs] = await Promise.all([
-    q(sb.from('work_orders').select('status').neq('status', 'invoiced').limit(5000)),
-    q(sb.from('work_orders').select(WO_SEL).lte('scheduled_date', t).gte('scheduled_date', addDays(t, -13))),
+  const [statuses, recent, events, unsched, low, status, jobs, office] = await Promise.all([
+    q(sb.from('work_orders').select('status').eq('kind', 'job').neq('status', 'invoiced').limit(5000)),
+    q(sb.from('work_orders').select(WO_SEL).eq('kind', 'job').lte('scheduled_date', t).gte('scheduled_date', addDays(t, -13))),
     q(sb.from('schedule_events').select('*, customers(name)').lte('event_date', t).or(`end_date.gte.${t},and(end_date.is.null,event_date.eq.${t})`)),
-    q(sb.from('work_orders').select(WO_SEL).is('scheduled_date', null).in('status', OPEN).order('id').limit(8)),
+    q(sb.from('work_orders').select(WO_SEL).eq('kind', 'job').is('scheduled_date', null).in('status', OPEN).order('id').limit(8)),
     isStaff() ? q(sb.from('items').select('id, part_number, description, qty_on_hand, reorder_point').eq('active', true).eq('low_stock', true).order('qty_on_hand').limit(8)) : Promise.resolve([]),
     loadRunning(),
     loadClock().then(startOptions),
+    isStaff() ? officeNumbers() : Promise.resolve(null),
   ]);
   if (!live(token)) return;
   const todays = recent.filter(w => onDay(w, t));
@@ -640,6 +662,11 @@ async function viewHome(_, token) {
         ${shopEv.length ? `<div class="bd" style="padding-bottom:4px">${shopEv.map(evChip).join('')}</div>` : ''}
         ${rows.length ? rows.map(r => `<div class="line"><div class="who">${esc(r.name)}${r.id === state.me.id ? ' <span class="tag">You</span>' : ''}${r.s?.shift_since ? `<span class="who-status"><i></i>${r.s.work_order_id ? `On #${r.s.work_order_id}` : 'Clocked in'} since ${fmtClock(r.s.job_since || r.s.shift_since)}</span>` : ''}</div><div class="tks">${r.evs.map(evChip).join('')}${r.wos.map(w => ticket(w, t)).join('') || (r.evs.length ? '' : '<span class="muted">Nothing scheduled</span>')}</div></div>`).join('') : `<div class="empty">${icon('schedule')}<b>No one on the board yet</b>Turn on “Show on the schedule board” under Employees.</div>`}</section>
       <div>
+        ${office ? `<section class="panel"><div class="hd"><h2>Office</h2><a class="btn quiet" href="#invoices">${icon('invoices')}Invoices</a></div><div class="office">
+          <a href="#workorders" data-go="ready"><span>Ready to invoice</span><b>${office.ready}</b></a>
+          <a href="#invoices" data-go="unpaid"><span>Owed to the shop</span><b>${money(office.owed)}</b></a>
+          <a href="#orders" data-go="arrived"><span>Special orders arrived</span><b>${office.arrived}</b></a>
+          <a href="#orders" data-go="waiting"><span>Parts to order</span><b>${office.toOrder}</b></a></div></section>` : ''}
         <section class="panel"><div class="hd"><h2>Work orders</h2><a class="btn quiet" href="#new-wo">${icon('plus')}New</a></div><div class="bd">
           <div class="sbar" role="img" aria-label="Open work orders by status">${total ? Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `<span class="bar-seg st-${k}" style="flex:${n}"></span>`).join('') : ''}</div>
           <div class="legend">${Object.entries(counts).map(([k, n]) => `<a href="#workorders" data-status="${k}"><b>${n}</b>${st(k)}</a>`).join('')}</div></div></section>
@@ -652,6 +679,14 @@ async function viewHome(_, token) {
   $('#hcam').onclick = async () => { const c = await cameraScan(); if (c) { state.pendingScan = c; location.hash = 'scan'; } };
   $$('.legend a').forEach(a => { a.onclick = () => store.set('woFilter', { tab: a.dataset.status === 'complete' ? 'complete' : 'active', status: a.dataset.status === 'complete' ? '' : a.dataset.status, q: '', mine: false }); });
   const ll = $('#lowlink'); if (ll) ll.onclick = () => store.set('invFilter', { q: '', low: true, inactive: false });
+  $$('[data-go]', main).forEach(a => {
+    a.onclick = () => {
+      const g = a.dataset.go;
+      if (g === 'ready') store.set('woFilter', { tab: 'complete', status: '', q: '', mine: false });
+      if (g === 'unpaid') store.set('invTab', 'unpaid');
+      if (g === 'arrived' || g === 'waiting') { store.set('ordersTab', 'special'); store.set('soFilter', { f: g, vendor: '', q: '' }); }
+    };
+  });
   $$('.tk', main).forEach(el => { el.onclick = () => { location.hash = 'wo-' + el.dataset.wo; }; });
   $$('tr[data-item]').forEach(tr => { tr.onclick = () => { location.hash = 'item-' + tr.dataset.item; }; });
   $$('.ev', main).forEach(el => { el.onclick = guard(async () => { const e = events.find(x => String(x.id) === el.dataset.ev); if (e) await eventDialog(e, route); }); });
@@ -670,8 +705,8 @@ async function viewSchedule(_, token) {
   const load = async () => {
     const week = state.week, end = addDays(week, 6);
     const [wos, unsched, events] = await Promise.all([
-      loadRunning().then(() => q(sb.from('work_orders').select(WO_SEL).gte('scheduled_date', addDays(week, -13)).lte('scheduled_date', end).order('id'))),
-      q(sb.from('work_orders').select(WO_SEL).is('scheduled_date', null).in('status', OPEN).order('id')),
+      loadRunning().then(() => q(sb.from('work_orders').select(WO_SEL).eq('kind', 'job').gte('scheduled_date', addDays(week, -13)).lte('scheduled_date', end).order('id'))),
+      q(sb.from('work_orders').select(WO_SEL).eq('kind', 'job').is('scheduled_date', null).in('status', OPEN).order('id')),
       q(sb.from('schedule_events').select('*, customers(name)').lte('event_date', end).or(`end_date.gte.${week},and(end_date.is.null,event_date.gte.${week})`).order('start_time', { nullsFirst: true })),
     ]);
     if (!live(token)) return;
@@ -929,7 +964,7 @@ async function eventDialog(e, after) {
 
 /* ---------- Scan ---------- */
 async function viewScan(_, token) {
-  const wos = await q(sb.from('work_orders').select('id, customers(name), units(unit_number)').in('status', OPEN).order('id', { ascending: false }).limit(200));
+  const wos = await q(sb.from('work_orders').select('id, customers(name), units(unit_number)').eq('kind', 'job').in('status', OPEN).order('id', { ascending: false }).limit(200));
   if (!live(token)) return;
   const mode = store.get('scanMode', 'price');
   const woSel = store.get('scanWo', '');
@@ -1096,7 +1131,8 @@ const ITEM_PANES = {
       <div class="field"><label for="d3">Category</label><input id="d3" name="category" value="${esc(item.category || '')}" ${dis}></div>
       <div class="field"><label for="d4">Bin</label><input id="d4" name="bin" value="${esc(item.bin || '')}" ${dis}></div>
       <div class="field"><label for="d5">Vendor</label><input id="d5" name="vendor" list="vendors" value="${esc(item.vendors?.name || '')}" ${dis}></div>
-      <div class="field"><label for="d6">Reorder at</label><input id="d6" name="reorder_point" inputmode="decimal" value="${Number(item.reorder_point) || ''}" ${dis}></div></div>
+      <div class="field"><label for="d6">Reorder at</label><input id="d6" name="reorder_point" inputmode="decimal" value="${Number(item.reorder_point) || ''}" ${dis}></div>
+      <div class="field"><label for="d8">Stock up to</label><input id="d8" name="max_qty" inputmode="decimal" value="${Number(item.max_qty) || ''}" placeholder="Twice the reorder point" ${dis}></div></div>
       <div class="field"><label for="d7">Notes</label><textarea id="d7" name="notes" ${dis}>${esc(item.notes || '')}</textarea></div>
       <label class="check"><input type="checkbox" name="taxable" ${item.taxable ? 'checked' : ''} ${dis}>Taxable</label>
       <label class="check"><input type="checkbox" name="active" ${item.active ? 'checked' : ''} ${dis}>Active</label></div>
@@ -1108,7 +1144,7 @@ const ITEM_PANES = {
       await busy(e.submitter, async () => {
         await q(sb.from('items').update({
           part_number: v.part_number, description: v.description, category: blank(v.category), bin: blank(v.bin),
-          vendor_id: await vendorIdFor(v.vendor), reorder_point: num(v.reorder_point) ?? 0, notes: blank(v.notes),
+          vendor_id: await vendorIdFor(v.vendor), reorder_point: num(v.reorder_point) ?? 0, max_qty: num(v.max_qty) ?? 0, notes: blank(v.notes),
           taxable: f.taxable.checked, active: f.active.checked,
         }).eq('id', item.id));
         ok('Details saved');
@@ -1191,7 +1227,8 @@ async function viewNewItem(_, token) {
     <section class="panel"><div class="hd"><h2>Cost and retail</h2></div><div class="bd">${pricingFields('', '', mk)}</div></section>
     <section class="panel"><div class="hd"><h2>Stock</h2></div><div class="bd"><div class="grid2">
       <div class="field"><label for="n7">On hand now</label><input id="n7" name="qty" type="number" step="any" min="0" inputmode="decimal" placeholder="0"></div>
-      <div class="field"><label for="n8">Reorder at</label><input id="n8" name="reorder_point" inputmode="decimal" placeholder="0"></div></div></div>
+      <div class="field"><label for="n8">Reorder at</label><input id="n8" name="reorder_point" inputmode="decimal" placeholder="0"></div>
+      <div class="field"><label for="n9">Stock up to</label><input id="n9" name="max_qty" inputmode="decimal" placeholder="Twice the reorder point"></div></div></div>
       <div class="ft">Every part gets its own shop barcode for labels. A factory barcode is extra; both scan.</div></section>
     <div class="row"><button class="primary" name="go" value="open">Save part</button><button name="go" value="label">${icon('print')}Save and print labels</button><button name="go" value="another">Save and add another</button></div></form>`;
   bindPricing($('#nf'));
@@ -1206,7 +1243,7 @@ async function viewNewItem(_, token) {
     await busy(e.submitter, async () => {
       const item = await q(sb.from('items').insert({
         part_number: v.part_number, description: v.description || '', category: blank(v.category), bin: blank(v.bin),
-        vendor_id: await vendorIdFor(v.vendor), retail: r2(retail), taxable: f.taxable.checked, reorder_point: num(v.reorder_point) ?? 0,
+        vendor_id: await vendorIdFor(v.vendor), retail: r2(retail), taxable: f.taxable.checked, reorder_point: num(v.reorder_point) ?? 0, max_qty: num(v.max_qty) ?? 0,
       }).select('*').single());
       if (cost !== null) await q(sb.from('item_costs').upsert({ item_id: item.id, cost }));
       if (blank(v.barcode)) {
@@ -1228,10 +1265,10 @@ async function viewNewItem(_, token) {
 /* ---------- Work orders ---------- */
 async function viewWorkOrders(_, token) {
   const f = { tab: 'active', status: '', q: '', mine: false, ...store.get('woFilter', {}) };
-  if (!['active', 'complete', 'invoiced', 'all'].includes(f.tab)) f.tab = 'active';
+  if (!['active', 'estimates', 'complete', 'invoiced', 'all'].includes(f.tab)) f.tab = 'active';
   if (!live(token)) return;
-  main.innerHTML = `${ph('Work orders', '', `<a class="btn primary" href="#new-wo">${icon('plus')}New work order</a>`)}
-    <div class="tabs" id="wtabs">${[['active', 'Active'], ['complete', 'Complete'], ['invoiced', 'Invoiced'], ['all', 'All']].map(([k, v]) => `<button data-t="${k}" class="${k === f.tab ? 'on' : ''}">${v}</button>`).join('')}</div>
+  main.innerHTML = `${ph('Work orders', '', `<a class="btn" href="#new-est">${icon('estimate')}New estimate</a>${isStaff() ? `<button id="wcounter">${icon('cart')}Counter sale</button>` : ''}<a class="btn primary" href="#new-wo">${icon('plus')}New work order</a>`)}
+    <div class="tabs" id="wtabs">${[['active', 'Active'], ['estimates', 'Estimates'], ['complete', 'Complete'], ['invoiced', 'Invoiced'], ['all', 'All']].map(([k, v]) => `<button data-t="${k}" class="${k === f.tab ? 'on' : ''}">${v}</button>`).join('')}</div>
     <section class="panel"><div class="hd"><input id="wq" data-search placeholder="Work order number or customer" value="${esc(f.q)}" autocomplete="off" style="flex:1 1 240px" aria-label="Search work orders">
       <select id="wst" style="width:auto" aria-label="Status"><option value="">Any active status</option>${OPEN.map(s => `<option value="${s}" ${s === f.status ? 'selected' : ''}>${STATUS[s]}</option>`).join('')}</select>
       <label class="check"><input type="checkbox" id="wmine" ${f.mine ? 'checked' : ''}>Mine</label></div><div id="wlist">${skel()}</div></section>`;
@@ -1239,22 +1276,26 @@ async function viewWorkOrders(_, token) {
   const load = async () => {
     const tab = $('#wtabs .on').dataset.t, text = $('#wq').value.trim(), mine = $('#wmine').checked, status = $('#wst').value;
     $('#wst').hidden = tab !== 'active';
+    $('#wmine').closest('label').hidden = tab === 'estimates';
     store.set('woFilter', { tab, q: text, mine, status });
     const byName = text && !/^\d+$/.test(text);
-    let qb = sb.from('work_orders').select(`id, status, scheduled_date, assigned_to, created_at, complaint, customers${byName ? '!inner' : ''}(name), units(unit_number, year, make, model), wo_parts(qty, unit_price), wo_labor(hours, rate)`);
+    let qb = sb.from('work_orders').select(`id, status, kind, counter_sale, scheduled_date, assigned_to, created_at, complaint, customers${byName ? '!inner' : ''}(name), units(unit_number, year, make, model), wo_parts(qty, unit_price), wo_labor(hours, rate)`);
+    if (tab === 'estimates') qb = qb.in('kind', ['estimate', 'declined']);
+    else if (tab !== 'all') qb = qb.eq('kind', 'job');
     if (tab === 'active') qb = status ? qb.eq('status', status) : qb.in('status', OPEN);
-    else if (tab !== 'all') qb = qb.eq('status', tab);
+    else if (tab === 'complete' || tab === 'invoiced') qb = qb.eq('status', tab);
     if (/^\d+$/.test(text)) qb = qb.eq('id', Number(text));
     else for (const w of words(text)) qb = qb.ilike('customers.name', `%${w}%`);
     if (mine) qb = qb.eq('assigned_to', state.me.id);
     const rows = await q(qb.order('id', { ascending: false }).limit(200));
     if (!live(token)) return;
     $('#wlist').innerHTML = rows.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Number</th><th>Customer</th><th>Unit</th><th>Complaint</th><th>Status</th><th>Tech</th><th>Scheduled</th><th class="num">Total</th></tr></thead><tbody>
-      ${rows.map(w => `<tr class="click" data-id="${w.id}"><td><b>#${w.id}</b></td><td>${esc(w.customers?.name)}</td><td>${esc(unitLabel(w.units))}</td><td>${esc((w.complaint || '').slice(0, 80))}</td><td>${st(w.status)}</td><td>${esc(personName(w.assigned_to))}</td><td class="nowrap">${fmtDate(w.scheduled_date)}</td>
+      ${rows.map(w => `<tr class="click" data-id="${w.id}"><td><b>#${w.id}</b></td><td>${esc(w.customers?.name)}</td><td>${esc(unitLabel(w.units))}</td><td>${esc((w.complaint || '').slice(0, 80))}</td><td>${woBadge(w)}</td><td>${esc(personName(w.assigned_to))}</td><td class="nowrap">${fmtDate(w.scheduled_date)}</td>
         <td class="num">${money(woTotal(w))}</td></tr>`).join('')}</tbody></table></div>`
-      : `<div class="empty">${icon('workorders')}<b>No work orders here</b></div>`;
+      : `<div class="empty">${icon(tab === 'estimates' ? 'estimate' : 'workorders')}<b>${tab === 'estimates' ? 'No estimates here' : 'No work orders here'}</b>${tab === 'estimates' ? 'An estimate holds parts and labor without taking parts out of stock. Approve it and it becomes a work order.' : ''}</div>`;
     $$('#wlist tr[data-id]').forEach(tr => { tr.onclick = () => { location.hash = 'wo-' + tr.dataset.id; }; });
   };
+  const wc = $('#wcounter'); if (wc) wc.onclick = guard(startCounterSale);
   $$('#wtabs button').forEach(b => { b.onclick = () => { $$('#wtabs button').forEach(x => x.classList.toggle('on', x === b)); load().catch(fail); }; });
   $('#wq').oninput = () => { clearTimeout(t); t = setTimeout(() => load().catch(fail), 300); };
   $('#wmine').onchange = () => load().catch(fail);
@@ -1262,14 +1303,15 @@ async function viewWorkOrders(_, token) {
   await load();
 }
 
-async function viewNewWO(customerId, token) {
+async function viewNewWO(customerId, token, kind = 'job') {
+  const est = kind === 'estimate';
   let customer = null;
   if (customerId) customer = await q(sb.from('customers').select('id, name').eq('id', customerId).maybeSingle());
   if (!live(token)) return;
   const pre = state.newWo || {};
   state.newWo = null;
   const techs = state.people.filter(p => p.active);
-  main.innerHTML = `${ph('New work order')}<form id="wf">
+  main.innerHTML = `${ph(est ? 'New estimate' : 'New work order', est ? 'Parts on an estimate don’t come out of stock until the customer approves it.' : '')}<form id="wf">
     <section class="panel"><div class="hd"><h2>Customer and unit</h2></div><div class="bd">
       <div class="field"><label>Customer</label><div class="row"><b id="cname">${customer ? esc(customer.name) : 'None chosen'}</b><button type="button" id="cpick">${customer ? 'Change' : 'Choose customer'}</button></div></div>
       <div class="field"><label for="wunit">Unit</label><div class="row" style="flex-wrap:nowrap"><select id="wunit" name="unit_id"><option value="">No unit</option></select><button type="button" id="uadd">${icon('plus')}New unit</button></div></div>
@@ -1277,12 +1319,12 @@ async function viewNewWO(customerId, token) {
       <div class="grid3"><div class="field"><label for="wp">PO number</label><input id="wp" name="po_number"></div>
         <div class="field"><label for="wm">Mileage</label><input id="wm" name="mileage" inputmode="numeric"></div>
         <div class="field"><label for="wh">Engine hours</label><input id="wh" name="engine_hours" inputmode="decimal"></div></div></div></section>
-    <section class="panel"><div class="hd"><h2>Schedule</h2></div><div class="bd"><div class="grid3">
+    <section class="panel" ${est ? 'hidden' : ''}><div class="hd"><h2>Schedule</h2></div><div class="bd"><div class="grid3">
       <div class="field"><label for="wd">Day</label><input id="wd" name="scheduled_date" type="date" value="${esc(pre.date || '')}"></div>
       <div class="field"><label for="wa">Tech</label><select id="wa" name="assigned_to"><option value="">Unassigned</option>${techs.map(p => `<option value="${p.id}" ${p.id === pre.tech ? 'selected' : ''}>${esc(p.full_name)}</option>`).join('')}</select></div>
       <div class="field"><label for="we">Estimated hours</label><input id="we" name="est_hours" inputmode="decimal"></div>
       <div class="field"><label for="wn">Days it takes</label><input id="wn" name="sched_days" type="number" min="1" max="14" value="1" inputmode="numeric"></div></div></div></section>
-    <button class="primary">Create work order</button></form>`;
+    <button class="primary">${est ? 'Create estimate' : 'Create work order'}</button></form>`;
   const loadUnits = async () => {
     const sel = $('#wunit');
     if (!customer) { sel.innerHTML = '<option value="">Choose a customer first</option>'; return; }
@@ -1312,31 +1354,41 @@ async function viewNewWO(customerId, token) {
       const wo = await q(sb.from('work_orders').insert({
         customer_id: customer.id, unit_id: num(v.unit_id), complaint: blank(v.complaint), assigned_to: blank(v.assigned_to),
         scheduled_date: blank(v.scheduled_date), po_number: blank(v.po_number), mileage: num(v.mileage), engine_hours: num(v.engine_hours),
-        est_hours: num(v.est_hours), sched_days: Math.max(1, Math.min(14, num(v.sched_days) || 1)),
+        est_hours: num(v.est_hours), sched_days: Math.max(1, Math.min(14, num(v.sched_days) || 1)), kind,
       }).select('id').single());
-      ok(`Work order #${wo.id} created`);
+      ok(`${est ? 'Estimate' : 'Work order'} #${wo.id} created`);
       location.hash = 'wo-' + wo.id;
     });
   };
 }
 
 async function viewWO(id, token) {
-  const [wo, parts, labor, wtime] = await Promise.all([
-    q(sb.from('work_orders').select('*, customers(id, name, phone, terms, tax_exempt), units(*)').eq('id', id).maybeSingle()),
+  const staff = isStaff();
+  const [wo, parts, labor, wtime, invs] = await Promise.all([
+    q(sb.from('work_orders').select('*, customers(id, name, phone, terms, tax_exempt, address, city, state, zip), units(*)').eq('id', id).maybeSingle()),
     q(sb.from('wo_parts').select('*').eq('work_order_id', id).order('id')),
     q(sb.from('wo_labor').select('*').eq('work_order_id', id).order('id')),
     q(sb.rpc('wo_time', { p_work_order_id: id })),
+    staff ? q(sb.from('invoices').select('id, status, total, balance, due_date').eq('work_order_id', id).neq('status', 'void').limit(1)) : Promise.resolve([]),
   ]);
   if (!live(token)) return;
   if (!wo) { main.innerHTML = '<div class="panel"><div class="empty"><b>That work order wasn’t found</b><a href="#workorders">Back to work orders</a></div></div>'; return; }
-  const staff = isStaff();
-  const locked = wo.status === 'invoiced' && !staff;
+  const inv = invs[0] || null;
+  const isEst = wo.kind === 'estimate' || wo.kind === 'declined';
+  const locked = !!inv || (wo.status === 'invoiced' && !staff);
   const dis = locked ? 'disabled' : '';
+  const noSched = isEst || wo.counter_sale;
   const techs = state.people.filter(p => p.active || p.id === wo.assigned_to);
-  main.innerHTML = `${ph(`Work order #${wo.id}`, `Opened ${fmtDate((wo.created_at || '').slice(0, 10))}`, `
-      <select id="wst" style="width:auto" ${dis} aria-label="Status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === wo.status ? 'selected' : ''}>${v}</option>`).join('')}</select>
-      <button id="wprint">${icon('print')}Print</button>${staff ? `<button class="quiet danger" id="wdel">${icon('trash')}Delete</button>` : ''}`)}
-    ${wo.status === 'invoiced' ? `<div class="notice">${staff ? 'Invoiced. Techs can no longer change this work order.' : 'Invoiced and locked. Ask the office to make changes.'}</div>` : ''}
+  const statusOpts = Object.entries(STATUS).filter(([k]) => k !== 'invoiced' || wo.status === 'invoiced');
+  const word = woWord(wo);
+  main.innerHTML = `${ph(`${word} #${wo.id}`, `Opened ${fmtDate((wo.created_at || '').slice(0, 10))}`, `
+      ${isEst ? '' : `<select id="wst" style="width:auto" ${dis} aria-label="Status">${statusOpts.map(([k, v]) => `<option value="${k}" ${k === wo.status ? 'selected' : ''}>${v}</option>`).join('')}</select>`}
+      ${staff && !isEst ? (inv ? `<a class="btn" href="#invoice-${inv.id}">${icon('invoices')}Invoice #${inv.id}</a>` : `<button class="primary" id="winv">${icon('invoices')}Create invoice</button>`) : ''}
+      <button id="wprint">${icon('print')}Print</button>${staff && !inv ? `<button class="quiet danger" id="wdel">${icon('trash')}Delete</button>` : ''}`)}
+    ${wo.kind === 'estimate' ? `<div class="notice info">${icon('estimate')}<span>This is an estimate. Parts on it stay in stock until the customer approves.</span><span class="acts"><button class="mini" id="edecl">Customer declined</button><button class="primary mini" id="eappr">${icon('check')}Approved, make it a work order</button></span></div>` : ''}
+    ${wo.kind === 'declined' ? `<div class="notice">${icon('ban')}<span>The customer declined this estimate.</span><span class="acts"><button class="mini" id="ereopen">${icon('undo')}Reopen estimate</button></span></div>` : ''}
+    ${inv ? `<div class="notice info">${icon('invoices')}<span>Billed on invoice #${inv.id}. ${Number(inv.balance) > 0 ? `${money(inv.balance)} still owed.` : 'Paid in full.'} To change parts or labor, void the invoice first.</span><span class="acts"><a class="btn mini" href="#invoice-${inv.id}">Open invoice</a></span></div>`
+      : wo.status === 'invoiced' ? `<div class="notice">${staff ? 'Marked invoiced. Techs can no longer change this work order.' : 'Invoiced and locked. Ask the office to make changes.'}</div>` : ''}
     <div class="cols2">
       <section class="panel"><div class="hd"><h2><a href="#customer-${wo.customers.id}">${esc(wo.customers.name)}</a></h2><span class="saved" id="sv0"></span></div><div class="bd"><dl class="facts">
         ${wo.customers.phone ? `<dt>Phone</dt><dd>${esc(wo.customers.phone)}</dd>` : ''}${wo.customers.terms ? `<dt>Terms</dt><dd>${esc(wo.customers.terms)}</dd>` : ''}${wo.customers.tax_exempt ? '<dt>Tax</dt><dd>Exempt</dd>' : ''}
@@ -1344,7 +1396,7 @@ async function viewWO(id, token) {
         <div class="grid3" style="margin-top:14px" data-sv="sv0"><div class="field"><label for="e3">PO number</label><input id="e3" name="po_number" value="${esc(wo.po_number || '')}" ${dis}></div>
         <div class="field"><label for="e4">Mileage</label><input id="e4" name="mileage" inputmode="numeric" value="${wo.mileage ?? ''}" ${dis}></div>
         <div class="field"><label for="e5">Engine hours</label><input id="e5" name="engine_hours" inputmode="decimal" value="${wo.engine_hours ?? ''}" ${dis}></div></div></div></section>
-      <section class="panel"><div class="hd"><h2>Schedule</h2><span class="saved" id="sv1"></span></div><div class="bd"><div class="grid2" data-sv="sv1">
+      <section class="panel" ${noSched ? 'hidden' : ''}><div class="hd"><h2>Schedule</h2><span class="saved" id="sv1"></span></div><div class="bd"><div class="grid2" data-sv="sv1">
         <div class="field"><label for="e1">Tech</label><select id="e1" name="assigned_to" ${dis}><option value="">Unassigned</option>${techs.map(p => `<option value="${p.id}" ${p.id === wo.assigned_to ? 'selected' : ''}>${esc(p.full_name)}</option>`).join('')}</select></div>
         <div class="field"><label for="e2">Day</label><input id="e2" type="date" name="scheduled_date" value="${esc(wo.scheduled_date || '')}" ${dis}></div>
         <div class="field"><label for="e6">Estimated hours</label><input id="e6" name="est_hours" inputmode="decimal" value="${wo.est_hours ?? ''}" ${dis}></div>
@@ -1352,8 +1404,10 @@ async function viewWO(id, token) {
     <section class="panel"><div class="hd"><h2>Parts</h2>${locked ? '' : `<button class="quiet" id="wpsearch">${icon('search')}Search parts</button><button class="quiet" id="wpns">${icon('plus')}Non-stock part</button>`}</div>
       ${locked ? '' : `<div class="bd" style="padding-bottom:14px"><form id="wpf" class="scanbox"><input id="wpc" placeholder="Scan or type a barcode or part number" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" aria-label="Barcode or part number"><button class="primary">Add</button><button type="button" id="wpcam">${icon('camera')}Camera</button></form></div>`}
       <div id="wparts"></div></section>
+    ${staff && !isEst ? '<section class="panel" id="wso" hidden></section>' : ''}
     <section class="panel" id="wlabor"></section>
     <section class="panel wototal" id="wtotal"></section>
+    <section class="panel" id="wphotos"></section>
     <section class="panel"><div class="hd"><h2>Complaint, cause, correction</h2><span class="saved" id="sv2"></span></div><div class="bd" data-sv="sv2">
       <div class="field"><label for="c1">Complaint</label><textarea id="c1" name="complaint" ${dis}>${esc(wo.complaint || '')}</textarea></div>
       <div class="field"><label for="c2">Cause</label><textarea id="c2" name="cause" ${dis}>${esc(wo.cause || '')}</textarea></div>
@@ -1362,10 +1416,25 @@ async function viewWO(id, token) {
 
   const flash = el => { if (!el) return; el.textContent = 'Saved'; clearTimeout(el._t); el._t = setTimeout(() => { el.textContent = ''; }, 1800); };
   const saveField = async (patch, el) => { await q(sb.from('work_orders').update(patch).eq('id', id)); Object.assign(wo, patch); if (el) flash(el); else toast('Saved'); };
-  $('#wst').onchange = guard(async e => {
-    const v = e.target.value;
-    if (v === 'invoiced' && !await confirmBox('Mark invoiced?', 'Techs can’t change an invoiced work order. Admin and office still can.', 'Mark invoiced')) { e.target.value = wo.status; return; }
-    await saveField({ status: v });
+  const wstSel = $('#wst');
+  if (wstSel) wstSel.onchange = guard(async e => { await saveField({ status: e.target.value }); });
+  const setKind = async (kind, msg) => { await q(sb.from('work_orders').update({ kind }).eq('id', id)); ok(msg); route(); };
+  const ea = $('#eappr');
+  if (ea) ea.onclick = guard(async () => {
+    if (!await confirmBox('Approve estimate', `Turn estimate #${id} into a work order? Its parts come out of stock now, and it can go on the schedule.`, 'Make it a work order')) return;
+    await setKind('job', `Estimate approved. Work order #${id} is open.`);
+  });
+  const ed = $('#edecl'); if (ed) ed.onclick = guard(() => setKind('declined', 'Marked declined'));
+  const er = $('#ereopen'); if (er) er.onclick = guard(() => setKind('estimate', 'Estimate reopened'));
+  const wi = $('#winv');
+  if (wi) wi.onclick = guard(async () => {
+    if (!parts.length && !labor.length) { toast('Add parts or labor before invoicing', 'err'); return; }
+    const tx = taxOf(parts, labor, wo.customers.tax_exempt);
+    const sub = parts.reduce((a, p) => a + r2(p.qty * p.unit_price), 0) + labor.reduce((a, l) => a + r2(l.hours * l.rate), 0);
+    if (!await confirmBox('Create invoice', `Invoice ${wo.customers.name} ${money(sub + tx.tax)}${tx.tax ? `, including ${money(tx.tax)} tax` : ''}? The work order locks once it’s invoiced.`, 'Create invoice')) return;
+    const invId = await q(sb.rpc('create_invoice', { p_work_order_id: id }));
+    ok(`Invoice #${invId} created`);
+    location.hash = 'invoice-' + invId;
   });
   $$('[data-sv] [name]', main).forEach(el => {
     el.onchange = guard(async () => {
@@ -1376,6 +1445,7 @@ async function viewWO(id, token) {
     });
   });
   $('#wprint').onclick = () => printWO(wo, parts, labor);
+  photosPanel($('#wphotos'), id, true).catch(fail);
   const wdel = $('#wdel');
   if (wdel) wdel.onclick = guard(async () => {
     if (!await confirmBox('Delete work order', `Delete work order #${id}? Its parts go back into stock.`, 'Delete', true)) return;
@@ -1385,8 +1455,12 @@ async function viewWO(id, token) {
   });
 
   const renderTotals = () => {
-    const pt = parts.reduce((a, p) => a + p.qty * p.unit_price, 0), lt = labor.reduce((a, l) => a + l.hours * l.rate, 0);
-    $('#wtotal').innerHTML = `<div class="sum"><div><span>Parts</span><b>${money(pt)}</b></div><div><span>Labor</span><b>${money(lt)}</b></div><div class="grand"><span>Total before tax</span><b>${money(pt + lt)}</b></div></div>`;
+    const pt = parts.reduce((a, p) => a + r2(p.qty * p.unit_price), 0), lt = labor.reduce((a, l) => a + r2(l.hours * l.rate), 0);
+    const tx = taxOf(parts, labor, wo.customers.tax_exempt);
+    const showTax = tx.rate > 0;
+    $('#wtotal').innerHTML = `<div class="sum"><div><span>Parts</span><b>${money(pt)}</b></div><div><span>Labor</span><b>${money(lt)}</b></div>
+      ${showTax ? `<div><span>${wo.customers.tax_exempt ? 'Tax (exempt)' : `Tax ${qf(tx.rate)}%`}</span><b>${money(tx.tax)}</b></div>` : ''}
+      <div class="grand"><span>${showTax ? 'Total' : 'Total before tax'}</span><b>${money(pt + lt + tx.tax)}</b></div></div>`;
   };
   const refreshLabor = async () => {
     const [l, w] = await Promise.all([q(sb.from('wo_labor').select('*').eq('work_order_id', id).order('id')), q(sb.rpc('wo_time', { p_work_order_id: id }))]);
@@ -1394,7 +1468,7 @@ async function viewWO(id, token) {
   };
   const laborDialog = (l, pre = {}) => {
     const isNew = !l;
-    const cur = { description: wo.correction || 'Labor', hours: '', rate: Number(state.settings.labor_rate) || '', employee_id: wo.assigned_to || '', taxable: false, ...pre, ...(l || {}) };
+    const cur = { description: wo.correction || 'Labor', hours: '', rate: Number(state.settings.labor_rate) || '', employee_id: wo.assigned_to || '', taxable: !!state.settings.labor_taxable, ...pre, ...(l || {}) };
     openDialog(isNew ? 'Add labor' : 'Edit labor', `<form id="lbf"><div class="field"><label for="l1">Description</label><textarea id="l1" name="description" required>${esc(cur.description)}</textarea></div>
       <div class="grid3"><div class="field"><label for="l2">Hours</label><input id="l2" name="hours" inputmode="decimal" value="${cur.hours === '' ? '' : h2(cur.hours)}" required></div>
       <div class="field"><label for="l3">Rate</label><input id="l3" name="rate" inputmode="decimal" value="${cur.rate === '' ? '' : Number(cur.rate).toFixed(2)}" required></div>
@@ -1418,18 +1492,44 @@ async function viewWO(id, token) {
     const box = $('#wlabor');
     const actual = wtime.reduce((a, r) => a + Number(r.hours), 0), billed = labor.reduce((a, l) => a + Number(l.hours), 0);
     const mineHere = state.clock.job?.work_order_id === id;
-    box.innerHTML = `<div class="hd"><h2>Labor</h2>${staff && !locked ? `<button class="quiet" id="lbclock">${icon('clock')}Bill clock time</button><button class="quiet" id="lbadd">${icon('plus')}Add labor</button>` : ''}</div>
-      <div class="bd jobclock"><div class="jt"><b>Time on the job clock</b>${wtime.length ? `<ul>${wtime.map(r => `<li><span>${esc(personName(r.employee_id) || 'Former employee')}${r.running ? ' <span class="live" title="On the clock now"></span>' : ''}</span><span>${h2(r.hours)} h</span></li>`).join('')}<li class="tot"><span>Total</span><span>${h2(actual)} h</span></li></ul>` : '<p class="muted" style="margin:4px 0 0">No time on this job yet.</p>'}</div>
+    box.innerHTML = `<div class="hd"><h2>Labor</h2>${staff && !locked ? `${isEst ? '' : `<button class="quiet" id="lbclock">${icon('clock')}Bill clock time</button>`}<button class="quiet" id="lbadd">${icon('plus')}Add labor</button>` : ''}</div>
+      <div class="bd jobclock" ${isEst || wo.counter_sale ? 'hidden' : ''}><div class="jt"><b>Time on the job clock</b>${wtime.length ? `<ul>${wtime.map(r => `<li><span>${esc(personName(r.employee_id) || 'Former employee')}${r.running ? ' <span class="live" title="On the clock now"></span>' : ''}</span><span>${h2(r.hours)} h</span></li>`).join('')}<li class="tot"><span>Total</span><span>${h2(actual)} h</span></li></ul>` : '<p class="muted" style="margin:4px 0 0">No time on this job yet.</p>'}</div>
         ${locked ? '' : `<div class="cacts">${mineHere ? '<button class="btn-stop" id="jstop">Stop job clock</button>' : `<button class="btn-go" id="jstart">${icon('clock')}${state.clock.job ? 'Switch to this job' : 'Start job clock'}</button>`}</div>`}</div>
       ${labor.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Labor</th><th>Tech</th><th class="num">Hours</th><th class="num">Rate</th><th class="num">Total</th><th></th></tr></thead><tbody>
         ${labor.map((l, i) => `<tr><td>${esc(l.description)}</td><td>${esc(personName(l.employee_id))}</td><td class="num">${h2(l.hours)}</td><td class="num">${money(l.rate)}</td><td class="num">${money(l.hours * l.rate)}</td><td class="num">${staff && !locked ? `<button class="quiet" data-le="${i}">Edit</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
-        <div class="totals"><span class="muted">${h2(billed)} h billed</span><span>Labor <b>${money(labor.reduce((a, l) => a + l.hours * l.rate, 0))}</b></span></div>` : `<p class="empty" style="padding:14px 16px">${staff ? 'No labor billed yet. Add a line, or bill the hours from the job clock.' : 'No labor billed yet.'}</p>`}`;
+        <div class="totals"><span class="muted">${h2(billed)} h billed</span><span>Labor <b>${money(labor.reduce((a, l) => a + l.hours * l.rate, 0))}</b></span></div>` : `<p class="empty" style="padding:14px 16px">${isEst ? 'No labor yet. Add the hours you expect the job to take.' : staff ? 'No labor billed yet. Add a line, or bill the hours from the job clock.' : 'No labor billed yet.'}</p>`}`;
     const js = $('#jstart', box); if (js) js.onclick = guard(async () => { js.disabled = true; await clockDo('start', id); if (wo.status === 'open') { wo.status = 'in_progress'; $('#wst').value = 'in_progress'; } await refreshLabor(); });
     const jp = $('#jstop', box); if (jp) jp.onclick = guard(async () => { jp.disabled = true; await clockDo('stop'); await refreshLabor(); });
     const la = $('#lbadd', box); if (la) la.onclick = () => laborDialog(null);
     const lc = $('#lbclock', box); if (lc) lc.onclick = () => laborDialog(null, { hours: Math.max(0, r2(actual - billed)) || '' });
     $$('[data-le]', box).forEach(b => { b.onclick = () => laborDialog(labor[+b.dataset.le]); });
     renderTotals();
+  };
+  const renderSpecial = async () => {
+    const box = $('#wso');
+    if (!box) return;
+    const sos = await q(sb.from('special_orders').select('*, vendors(name)').eq('customer_id', wo.customers.id).in('status', ['to_order', 'ordered', 'arrived']).order('id'));
+    if (!live(token)) return;
+    box.hidden = !sos.length;
+    if (!sos.length) return;
+    const arrived = sos.filter(o => o.status === 'arrived'), waiting = sos.filter(o => o.status !== 'arrived');
+    box.innerHTML = `<div class="hd"><h2>Special orders for ${esc(wo.customers.name)}</h2><a class="btn quiet" href="#orders">${icon('orders')}Parts orders</a></div>
+      ${arrived.length ? `<div class="notice ok-n">${icon('arrived')}${arrived.length} part${arrived.length === 1 ? ' has' : 's have'} arrived for this customer</div>
+        <table class="stack"><thead><tr><th class="chk"></th><th>Part</th><th class="num">Qty</th><th>Vendor</th><th class="num">Price</th></tr></thead><tbody>
+        ${arrived.map(o => `<tr><td class="chk"><input type="checkbox" data-so="${o.id}" checked aria-label="Add ${esc(o.description)}"></td><td><b>${esc(o.part_number || '')}</b> ${esc(o.description)}</td><td class="num">${qf(o.qty)}</td><td>${esc(o.vendors?.name || '')}</td><td class="num">${o.unit_price === null ? '' : money(o.unit_price)}</td></tr>`).join('')}</tbody></table>
+        ${locked ? '' : `<div class="ft" style="display:flex;justify-content:flex-end"><button class="primary" id="soadd">${icon('plus')}Add checked parts to this work order</button></div>`}` : ''}
+      ${waiting.length ? `<table class="stack"><thead><tr><th>Still coming</th><th class="num">Qty</th><th>Vendor</th><th>Status</th><th>Expected</th></tr></thead><tbody>
+        ${waiting.map(o => `<tr><td><b>${esc(o.part_number || '')}</b> ${esc(o.description)}</td><td class="num">${qf(o.qty)}</td><td>${esc(o.vendors?.name || '')}</td><td>${soBadge(o)}</td><td class="nowrap">${fmtDate(o.expected_date)}</td></tr>`).join('')}</tbody></table>` : ''}`;
+    const sa = $('#soadd', box);
+    if (sa) sa.onclick = guard(async () => {
+      const ids = $$('[data-so]', box).filter(c => c.checked).map(c => Number(c.dataset.so));
+      if (!ids.length) { toast('Check the parts to add', 'err'); return; }
+      sa.disabled = true;
+      const n = await q(sb.rpc('special_to_wo', { p_ids: ids, p_work_order_id: id }));
+      ok(`${n} part${n === 1 ? '' : 's'} added to work order #${id}`);
+      await refreshParts();
+      await renderSpecial();
+    });
   };
   const renderParts = () => {
     const box = $('#wparts');
@@ -1492,6 +1592,7 @@ async function viewWO(id, token) {
   }
   renderParts();
   renderLabor();
+  renderSpecial().catch(fail);
 }
 function nonStockDialog(woId, after) {
   openDialog('Non-stock part', `<form id="nsf"><p class="muted">A special-order or one-off part that isn’t in inventory.</p>
@@ -1511,10 +1612,12 @@ function nonStockDialog(woId, after) {
   };
 }
 function printWO(wo, parts, labor = []) {
-  const total = parts.reduce((s, p) => s + p.qty * p.unit_price, 0);
-  const ltotal = labor.reduce((s, l) => s + l.hours * l.rate, 0);
+  const total = parts.reduce((s, p) => s + r2(p.qty * p.unit_price), 0);
+  const ltotal = labor.reduce((s, l) => s + r2(l.hours * l.rate), 0);
+  const tx = taxOf(parts, labor, wo.customers.tax_exempt);
+  const isEst = wo.kind === 'estimate' || wo.kind === 'declined';
   $('#print-area').innerHTML = `<style>@page{size:letter;margin:0.5in}#print-area{font:11pt/1.4 Barlow,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin-top:12px}#print-area th,#print-area td{border-bottom:1px solid #999;padding:4px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 20pt/1.1 "Barlow Semi Condensed",Arial,sans-serif;margin:0}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start}#print-area img{width:2.4in;height:auto}</style>
-    <div class="hdr"><img src="brand/logo.png" alt="${esc(state.settings.shop_name)}"><div style="text-align:right"><h1>Work order #${wo.id}</h1>${esc(STATUS[wo.status])}<br>${fmtDate((wo.created_at || '').slice(0, 10))}</div></div>
+    <div class="hdr"><img src="brand/logo.png" alt="${esc(state.settings.shop_name)}"><div style="text-align:right"><h1>${woWord(wo)} #${wo.id}</h1>${isEst ? '' : esc(STATUS[wo.status]) + '<br>'}${fmtDate((wo.created_at || '').slice(0, 10))}${state.settings.shop_phone ? `<br>${esc(state.settings.shop_phone)}` : ''}</div></div>
     <p><b>${esc(wo.customers.name)}</b><br>${esc(wo.customers.phone || '')}</p>
     <p>${esc(unitLabel(wo.units))}${wo.units?.vin ? `<br>VIN ${esc(wo.units.vin)}` : ''}${wo.mileage ? `<br>${qf(wo.mileage)} miles` : ''}${wo.engine_hours ? `<br>${qf(wo.engine_hours)} engine hours` : ''}${wo.po_number ? `<br>PO ${esc(wo.po_number)}` : ''}</p>
     <p><b>Complaint:</b> ${esc(wo.complaint || '')}<br><b>Cause:</b> ${esc(wo.cause || '')}<br><b>Correction:</b> ${esc(wo.correction || '')}</p>
@@ -1523,7 +1626,8 @@ function printWO(wo, parts, labor = []) {
     <tr><td colspan="4" class="r"><b>Parts</b></td><td class="r"><b>${money(total)}</b></td></tr></tbody></table>
     ${labor.length ? `<table><thead><tr><th>Labor</th><th class="r">Hours</th><th class="r">Rate</th><th class="r">Total</th></tr></thead><tbody>${labor.map(l => `<tr><td>${esc(l.description)}</td><td class="r">${h2(l.hours)}</td><td class="r">${money(l.rate)}</td><td class="r">${money(l.hours * l.rate)}</td></tr>`).join('')}
     <tr><td colspan="3" class="r"><b>Labor</b></td><td class="r"><b>${money(ltotal)}</b></td></tr></tbody></table>` : ''}
-    <p style="text-align:right;font-size:14pt;margin-top:14px"><b>Total before tax ${money(total + ltotal)}</b></p>`;
+    ${tx.rate > 0 ? `<p style="text-align:right;margin:14px 0 0">Tax ${wo.customers.tax_exempt ? '(exempt)' : `${qf(tx.rate)}%`} ${money(tx.tax)}</p>` : ''}
+    <p style="text-align:right;font-size:14pt;margin-top:6px"><b>${tx.rate > 0 ? 'Total' : 'Total before tax'} ${money(total + ltotal + tx.tax)}</b></p>`;
   setTimeout(() => window.print(), 300);
 }
 
@@ -1607,15 +1711,21 @@ function unitDialog(customerId, u) {
   });
 }
 async function viewCustomer(id, token) {
-  const [c, units, wos] = await Promise.all([
+  const staff = isStaff();
+  const [c, units, wos, invs, sos] = await Promise.all([
     q(sb.from('customers').select('*').eq('id', id).maybeSingle()),
     q(sb.from('units').select('*').eq('customer_id', id).order('unit_number')),
-    q(sb.from('work_orders').select('id, status, created_at, complaint, unit_id, units(unit_number, year, make, model), wo_parts(qty, unit_price), wo_labor(hours, rate)').eq('customer_id', id).order('id', { ascending: false }).limit(100)),
+    q(sb.from('work_orders').select('id, status, kind, counter_sale, created_at, complaint, unit_id, units(unit_number, year, make, model), wo_parts(qty, unit_price), wo_labor(hours, rate)').eq('customer_id', id).order('id', { ascending: false }).limit(100)),
+    staff ? q(sb.from('invoices').select('id, invoice_date, due_date, total, paid, balance, status, work_order_id').eq('customer_id', id).order('id', { ascending: false }).limit(200)) : Promise.resolve([]),
+    staff ? q(sb.from('special_orders').select('*, vendors(name)').eq('customer_id', id).neq('status', 'cancelled').order('id', { ascending: false }).limit(50)) : Promise.resolve([]),
   ]);
   if (!live(token)) return;
   if (!c) { main.innerHTML = '<div class="panel"><div class="empty"><b>That customer wasn’t found</b><a href="#customers">Back to customers</a></div></div>'; return; }
   const addr = [c.address, [c.city, c.state].filter(Boolean).join(', '), c.zip].filter(Boolean).join(' ');
-  main.innerHTML = `${ph(esc(c.name), '', `<button id="cedit">Edit</button><a class="btn primary" href="#new-wo-${c.id}">${icon('plus')}New work order</a>`)}
+  const open = invs.filter(i => i.status === 'open');
+  const owed = open.reduce((a, i) => a + Number(i.balance), 0), overdue = open.filter(i => invKey(i) === 'overdue').reduce((a, i) => a + Number(i.balance), 0);
+  main.innerHTML = `${ph(esc(c.name), '', `<button id="cedit">Edit</button>${staff ? `<button id="cso">${icon('orders')}Special order</button>` : ''}<a class="btn" href="#new-est-${c.id}">${icon('estimate')}Estimate</a><a class="btn primary" href="#new-wo-${c.id}">${icon('plus')}New work order</a>`)}
+    ${staff ? `<div class="kv"><div><span>Owes</span><b>${money(owed)}</b></div><div><span>Overdue</span><b class="${overdue > 0 ? 'neg' : ''}">${money(overdue)}</b></div><div><span>Open invoices</span><b>${open.length}</b></div><div><span>Terms</span><b>${esc(c.terms || 'Not set')}</b></div></div>` : ''}
     <div class="cols2">
       <section class="panel"><div class="hd"><h2>Contact</h2></div><div class="bd"><dl class="facts">
         ${c.contact_name ? `<dt>Contact</dt><dd>${esc(c.contact_name)}</dd>` : ''}${c.phone ? `<dt>Phone</dt><dd>${esc(c.phone)}</dd>` : ''}${c.email ? `<dt>Email</dt><dd>${esc(c.email)}</dd>` : ''}
@@ -1624,13 +1734,21 @@ async function viewCustomer(id, token) {
       <section class="panel"><div class="hd"><h2>Units</h2><button class="quiet" id="unew">${icon('plus')}New unit</button></div>
         ${units.length ? `<table class="stack"><thead><tr><th>Unit</th><th>Vehicle</th><th>VIN</th><th></th></tr></thead><tbody>
           ${units.map((u, i) => `<tr><td><b>${esc(u.unit_number || '')}</b>${u.active ? '' : ' <span class="tag">Inactive</span>'}</td><td>${esc([u.year, u.make, u.model].filter(Boolean).join(' '))}</td><td>${esc(u.vin || '')}</td><td class="num"><button class="quiet" data-u="${i}">Edit</button></td></tr>`).join('')}</tbody></table>` : '<p class="empty">No units yet.</p>'}</section></div>
+    ${staff ? `<section class="panel"><div class="hd"><h2>Invoices</h2>${open.length ? `<button class="quiet" id="cstmt">${icon('print')}Print statement</button>` : ''}</div>${invs.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Invoice</th><th>Date</th><th>Due</th><th>Work order</th><th class="num">Total</th><th class="num">Balance</th><th>Status</th></tr></thead><tbody>
+      ${invs.map(i => `<tr class="click" data-inv="${i.id}"><td><b>#${i.id}</b></td><td class="nowrap">${fmtDate(i.invoice_date)}</td><td class="nowrap">${fmtDate(i.due_date)}</td><td>${i.work_order_id ? '#' + i.work_order_id : ''}</td><td class="num">${money(i.total)}</td><td class="num">${i.status === 'void' ? '' : money(i.balance)}</td><td>${invBadge(i)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No invoices yet.</p>'}</section>` : ''}
+    ${sos.length ? `<section class="panel"><div class="hd"><h2>Special orders</h2><a class="btn quiet" href="#orders">${icon('orders')}Parts orders</a></div><div class="scroll"><table class="stack"><thead><tr><th>Part</th><th class="num">Qty</th><th>Vendor</th><th>Status</th><th>Expected</th></tr></thead><tbody>
+      ${sos.map(o => `<tr class="click ${o.status === 'on_wo' ? 'gone' : ''}" data-so="${o.id}"><td><span class="strike"><b>${esc(o.part_number || '')}</b> ${esc(o.description)}</span></td><td class="num">${qf(o.qty)}</td><td>${esc(o.vendors?.name || '')}</td><td>${soBadge(o)}</td><td class="nowrap">${fmtDate(o.expected_date)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
     <section class="panel"><div class="hd"><h2>Work order history</h2></div>${wos.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Number</th><th>Opened</th><th>Unit</th><th>Complaint</th><th>Status</th><th class="num">Total</th></tr></thead><tbody>
-      ${wos.map(w => `<tr class="click" data-wo="${w.id}"><td><b>#${w.id}</b></td><td class="nowrap">${fmtDate((w.created_at || '').slice(0, 10))}</td><td>${esc(unitLabel(w.units))}</td><td>${esc((w.complaint || '').slice(0, 80))}</td><td>${st(w.status)}</td><td class="num">${money(woTotal(w))}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No work orders yet.</p>'}</section>`;
+      ${wos.map(w => `<tr class="click" data-wo="${w.id}"><td><b>#${w.id}</b></td><td class="nowrap">${fmtDate((w.created_at || '').slice(0, 10))}</td><td>${esc(unitLabel(w.units))}</td><td>${esc((w.complaint || '').slice(0, 80))}</td><td>${woBadge(w)}</td><td class="num">${money(woTotal(w))}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No work orders yet.</p>'}</section>`;
   const reload = () => route();
   $('#cedit').onclick = () => customerDialog(c, reload);
   $('#unew').onclick = guard(async () => { if (await unitDialog(c.id, null)) reload(); });
   $$('[data-u]').forEach(b => { b.onclick = guard(async () => { if (await unitDialog(c.id, units[+b.dataset.u])) reload(); }); });
   $$('tr[data-wo]').forEach(tr => { tr.onclick = () => { location.hash = 'wo-' + tr.dataset.wo; }; });
+  $$('tr[data-inv]').forEach(tr => { tr.onclick = () => { location.hash = 'invoice-' + tr.dataset.inv; }; });
+  $$('tr[data-so]').forEach(tr => { tr.onclick = guard(() => soDialog(sos.find(o => String(o.id) === tr.dataset.so), {}, reload)); });
+  const cs = $('#cso'); if (cs) cs.onclick = () => soDialog(null, { customer: c }, reload);
+  const stm = $('#cstmt'); if (stm) stm.onclick = () => printStatement(c, open);
 }
 
 /* ---------- Employees (admin) ---------- */
@@ -1867,6 +1985,7 @@ function importScreen(kind, data, headers) {
 
 /* ---------- Account and shop settings ---------- */
 async function viewAccount(_, token) {
+  const nums = isAdmin() ? await q(sb.rpc('next_numbers')) : null;
   if (!live(token)) return;
   const size = store.get('labelSize', '2.25x1.25');
   const s = state.settings;
@@ -1887,7 +2006,24 @@ async function viewAccount(_, token) {
       <div class="field"><label for="a8">Payroll week starts on</label><select id="a8" name="week_start">${DOW.map((d, i) => `<option value="${i + 1}" ${Number(s.week_start || 1) === i + 1 ? 'selected' : ''}>${d}</option>`).join('')}</select></div>
       <div class="field"><label for="a9">Overtime after this many hours a week</label><input id="a9" name="ot_after" inputmode="decimal" value="${esc(s.ot_after ?? 40)}"></div></div>
       <label>Days the shop is open</label><div class="row">${DOW.map((d, i) => `<label class="check" style="margin-right:10px"><input type="checkbox" name="wd" value="${i + 1}" ${s.work_days.includes(i + 1) ? 'checked' : ''}>${d}</label>`).join('')}</div></div>
-      <div class="ft"><button class="primary">Save shop settings</button></div></form>` : ''}`;
+      <div class="ft"><button class="primary">Save shop settings</button></div></form>
+    <form class="panel" id="invf"><div class="hd"><h2>Invoices and sales tax</h2></div><div class="bd"><div class="grid2">
+      <div class="field"><label for="b1">Sales tax rate, %</label><input id="b1" name="tax_rate" inputmode="decimal" value="${esc(Number(s.tax_rate || 0))}"></div>
+      <div class="field"><label for="b2">Time zone</label><select id="b2" name="time_zone">${[['America/New_York', 'Eastern'], ['America/Chicago', 'Central'], ['America/Denver', 'Mountain'], ['America/Phoenix', 'Arizona'], ['America/Los_Angeles', 'Pacific']].map(([k, v]) => `<option value="${k}" ${k === (s.time_zone || 'America/Chicago') ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+      <div class="field"><label for="b3">Shop phone</label><input id="b3" name="shop_phone" type="tel" value="${esc(s.shop_phone || '')}"></div>
+      <div class="field"><label for="b4">Shop address, as it prints on invoices</label><textarea id="b4" name="shop_address" style="min-height:64px">${esc(s.shop_address || '')}</textarea></div></div>
+      <div class="field"><label for="b5">Note at the bottom of every invoice</label><textarea id="b5" name="invoice_note" placeholder="Thank you for your business. Payment due per terms.">${esc(s.invoice_note || '')}</textarea></div>
+      <label class="check"><input type="checkbox" name="labor_taxable" ${s.labor_taxable ? 'checked' : ''}>Charge sales tax on labor by default</label>
+      <p class="small muted" style="margin:6px 0 0">Ask your accountant which rate applies and whether labor is taxed for your kind of work. Parts follow each part’s Taxable box. Tax-exempt customers are never charged.</p></div>
+      <div class="ft"><button class="primary">Save invoice settings</button></div></form>
+    <form class="panel" id="numf"><div class="hd"><h2>Numbering</h2></div><div class="bd"><div class="grid3">
+      <div class="field"><label for="c1n">Next invoice number</label><input id="c1n" name="invoice" inputmode="numeric" value="${nums?.invoice ?? ''}"></div>
+      <div class="field"><label for="c2n">Next work order number</label><input id="c2n" name="work_order" inputmode="numeric" value="${nums?.work_order ?? ''}"></div>
+      <div class="field"><label for="c3n">Next purchase order number</label><input id="c3n" name="purchase_order" inputmode="numeric" value="${nums?.purchase_order ?? ''}"></div></div>
+      <p class="small muted" style="margin:0">To pick up where QuickBooks left off, set the next invoice number one past your last QuickBooks invoice. Numbers can only go up.</p></div>
+      <div class="ft"><button class="primary">Save numbering</button></div></form>
+    <section class="panel"><div class="hd"><h2>Your data</h2></div><div class="bd"><p style="margin:0 0 12px">Download every customer, unit, part, work order, invoice, payment, order and time punch as spreadsheet files in one zip. Keep a copy somewhere safe once a week.</p>
+      <button id="dlall">${icon('download')}Download everything</button> <span class="muted small" id="dlmsg"></span></div></section>` : ''}`;
   $('#out').onclick = guard(async () => { await sb.auth.signOut(); });
   $('#a3').onchange = e => { store.set('labelSize', e.target.value); ok('Label printer saved on this device'); };
   const a4 = $('#a4'); if (a4) a4.onchange = e => { const n = num(e.target.value); if (n !== null) { store.set('defaultMarkup', n); ok('Default markup saved on this device'); } };
@@ -1916,6 +2052,30 @@ async function viewAccount(_, token) {
       ok('Shop settings saved');
     });
   };
+  const inf = $('#invf');
+  if (inf) inf.onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target, v = fd(f), rate = num(v.tax_rate) ?? 0;
+    if (rate < 0 || rate >= 30) { toast('Enter a tax rate from 0 to 30', 'err'); return; }
+    await busy(e.submitter, async () => {
+      state.settings = await q(sb.from('shop_settings').update({ tax_rate: rate, time_zone: v.time_zone, shop_phone: blank(v.shop_phone), shop_address: blank(v.shop_address), invoice_note: blank(v.invoice_note), labor_taxable: f.labor_taxable.checked }).eq('id', 1).select('*').single());
+      ok('Invoice settings saved');
+    });
+  };
+  const nf = $('#numf');
+  if (nf) nf.onsubmit = async e => {
+    e.preventDefault();
+    const v = fd(e.target);
+    await busy(e.submitter, async () => {
+      for (const k of ['invoice', 'work_order', 'purchase_order']) {
+        const n = num(v[k]);
+        if (n !== null && n !== Number(nums[k])) await q(sb.rpc('set_next_number', { p_kind: k, p_next: Math.round(n) }));
+      }
+      ok('Numbering saved');
+      route();
+    });
+  };
+  const dl = $('#dlall'); if (dl) dl.onclick = () => busy(dl, () => exportAll($('#dlmsg')));
 }
 
 /* ---------- Time clock page ---------- */
@@ -2088,7 +2248,972 @@ const TIME = {
   },
 };
 
-const ROUTES = { home: viewHome, time: viewTime, schedule: viewSchedule, scan: viewScan, inventory: viewInventory, item: viewItem, 'new-item': viewNewItem, workorders: viewWorkOrders, wo: viewWO, 'new-wo': viewNewWO, customers: viewCustomers, customer: viewCustomer, employees: viewEmployees, import: viewImport, account: viewAccount };
+/* ---------- Office numbers on the dashboard ---------- */
+async function officeNumbers() {
+  const [ready, open, sos] = await Promise.all([
+    q(sb.from('work_orders').select('id').eq('kind', 'job').eq('status', 'complete').limit(2000)),
+    q(sb.from('invoices').select('balance').eq('status', 'open').limit(5000)),
+    q(sb.from('special_orders').select('status').in('status', ['to_order', 'arrived']).limit(5000)),
+  ]);
+  return { ready: ready.length, owed: open.reduce((a, i) => a + Number(i.balance), 0), arrived: sos.filter(o => o.status === 'arrived').length, toOrder: sos.filter(o => o.status === 'to_order').length };
+}
+
+/* ---------- printing ---------- */
+const PRINT_CSS = `@page{size:letter;margin:0.5in}#print-area{font:10.5pt/1.4 Barlow,Arial,sans-serif;color:#000}
+  #print-area table{width:100%;border-collapse:collapse;margin-top:14px}#print-area th,#print-area td{border-bottom:1px solid #aaa;padding:4px 6px;text-align:left;vertical-align:top;background:none}
+  #print-area th{border-bottom:1.5px solid #000;font-weight:700}#print-area .r{text-align:right}#print-area .sec td{font-weight:700;border-bottom:1px solid #000;padding-top:10px}
+  #print-area h1{font:700 22pt/1.1 "Barlow Semi Condensed",Arial,sans-serif;margin:0 0 4px}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start;gap:24px}
+  #print-area .hdr img{width:2.3in;height:auto}#print-area .two{display:flex;gap:28px;margin-top:20px}#print-area .two>div{flex:1}
+  #print-area h3{font:700 9pt/1.2 Barlow,Arial,sans-serif;color:#444;margin:0 0 3px}#print-area .tot{width:3.1in;margin:12px 0 0 auto}
+  #print-area .tot div{display:flex;justify-content:space-between;padding:2px 0}#print-area .tot .big{font-size:13pt;font-weight:700;border-top:1.5px solid #000;padding-top:5px;margin-top:4px}
+  #print-area .note{margin-top:24px;font-size:9.5pt;color:#222;white-space:pre-line}#print-area .void{font:700 16pt/1 Barlow,Arial,sans-serif;color:#B8070C;border:2px solid #B8070C;padding:4px 10px;display:inline-block;margin-top:8px}`;
+function printHtml(html) {
+  $('#print-area').innerHTML = `<style>${PRINT_CSS}</style>${html}`;
+  setTimeout(() => window.print(), 300);
+}
+function shopBlock() {
+  const s = state.settings;
+  return `<b>${esc(s.shop_name)}</b>${s.shop_address ? `<br>${esc(s.shop_address).replace(/\n/g, '<br>')}` : ''}${s.shop_phone ? `<br>${esc(s.shop_phone)}` : ''}`;
+}
+const custAddr = c => [c.address, [[c.city, c.state].filter(Boolean).join(', '), c.zip].filter(Boolean).join(' ')].filter(x => x && String(x).trim()).map(esc).join('<br>');
+
+/* ---------- Counter sale ---------- */
+async function startCounterSale() {
+  const c = await pickCustomer();
+  if (!c) return;
+  const wo = await q(sb.from('work_orders').insert({ customer_id: c.id, counter_sale: true, complaint: 'Counter sale' }).select('id').single());
+  ok(`Counter sale #${wo.id} started. Scan the parts.`);
+  location.hash = 'wo-' + wo.id;
+}
+
+/* ---------- Invoices ---------- */
+async function viewInvoices(_, token) {
+  let tab = store.get('invTab', 'unpaid');
+  if (!['unpaid', 'paid', 'void', 'all', 'aging'].includes(tab)) tab = 'unpaid';
+  main.innerHTML = `${ph('Invoices', 'Create an invoice from a finished work order. Record cash, check and card payments here.', `<button id="icounter">${icon('cart')}Counter sale</button>`)}
+    <div class="tabs" id="itabs2">${[['unpaid', 'Unpaid'], ['paid', 'Paid'], ['void', 'Void'], ['all', 'All'], ['aging', 'Who owes']].map(([k, v]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${v}</button>`).join('')}</div><div id="ipane2">${skel()}</div>`;
+  $('#icounter').onclick = guard(startCounterSale);
+  const show = async k => {
+    store.set('invTab', k);
+    $$('#itabs2 button').forEach(b => b.classList.toggle('on', b.dataset.t === k));
+    const pane = $('#ipane2');
+    if (k === 'aging') await agingPane(pane, token); else await invListPane(pane, k, token);
+  };
+  $$('#itabs2 button').forEach(b => { b.onclick = () => show(b.dataset.t).catch(fail); });
+  await show(tab);
+}
+async function invListPane(pane, tab, token) {
+  pane.innerHTML = `<section class="panel"><div class="hd"><input id="iq" data-search placeholder="Invoice number, work order number or customer" value="${esc(store.get('invQ', ''))}" autocomplete="off" aria-label="Search invoices"></div><div id="ilist">${skel()}</div></section>`;
+  let t = 0;
+  const load = async () => {
+    const text = $('#iq', pane).value.trim();
+    store.set('invQ', text);
+    const byName = text && !/^\d+$/.test(text);
+    let qb = sb.from('invoices').select(`id, invoice_date, due_date, status, total, paid, balance, work_order_id, customer_id, customers${byName ? '!inner' : ''}(name)`);
+    if (tab === 'unpaid') qb = qb.eq('status', 'open'); else if (tab !== 'all') qb = qb.eq('status', tab);
+    if (/^\d+$/.test(text)) qb = qb.or(`id.eq.${text},work_order_id.eq.${text}`);
+    else for (const w of words(text)) qb = qb.ilike('customers.name', `%${w}%`);
+    const rows = await q(qb.order(tab === 'unpaid' ? 'due_date' : 'id', { ascending: tab === 'unpaid' }).limit(300));
+    if (!live(token)) return;
+    const owed = rows.reduce((a, i) => a + (i.status === 'open' ? Number(i.balance) : 0), 0);
+    $('#ilist', pane).innerHTML = rows.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Work order</th><th>Due</th><th class="num">Total</th><th class="num">Balance</th><th>Status</th></tr></thead><tbody>
+      ${rows.map(i => `<tr class="click" data-id="${i.id}"><td><b>#${i.id}</b></td><td class="nowrap">${fmtDate(i.invoice_date)}</td><td>${esc(i.customers?.name)}</td><td>${i.work_order_id ? '#' + i.work_order_id : ''}</td><td class="nowrap">${fmtDate(i.due_date)}</td><td class="num">${money(i.total)}</td><td class="num">${i.status === 'void' ? '' : money(i.balance)}</td><td>${invBadge(i)}</td></tr>`).join('')}</tbody></table></div>
+      ${tab === 'unpaid' ? `<div class="totals"><span class="muted">${rows.length} unpaid</span><span>Owed <b>${money(owed)}</b></span></div>` : ''}`
+      : `<div class="empty">${icon('invoices')}<b>${text ? 'No invoices match' : tab === 'unpaid' ? 'Nothing unpaid' : 'No invoices here'}</b>${!text && tab === 'unpaid' ? 'Open a finished work order and use Create invoice.' : ''}</div>`;
+    $$('tr[data-id]', pane).forEach(tr => { tr.onclick = () => { location.hash = 'invoice-' + tr.dataset.id; }; });
+  };
+  $('#iq', pane).oninput = () => { clearTimeout(t); t = setTimeout(() => load().catch(fail), 300); };
+  await load();
+}
+
+const AGE = [['cur', 'Not due yet'], ['a30', '1 to 30 days'], ['a60', '31 to 60'], ['a90', '61 to 90'], ['a91', 'Over 90']];
+function ageKey(due) {
+  if (!due) return 'cur';
+  const d = Math.round((pdate(todayStr()) - pdate(due)) / 864e5);
+  return d <= 0 ? 'cur' : d <= 30 ? 'a30' : d <= 60 ? 'a60' : d <= 90 ? 'a90' : 'a91';
+}
+async function agingPane(pane, token) {
+  const rows = await q(sb.from('invoices').select('id, invoice_date, due_date, balance, customer_id, customers(name, phone)').eq('status', 'open').limit(5000));
+  if (!live(token)) return;
+  const by = {};
+  for (const i of rows) {
+    const c = by[i.customer_id] = by[i.customer_id] || { id: i.customer_id, name: i.customers?.name || '', phone: i.customers?.phone || '', cur: 0, a30: 0, a60: 0, a90: 0, a91: 0, total: 0, n: 0 };
+    const b = Number(i.balance);
+    c[ageKey(i.due_date)] += b; c.total += b; c.n++;
+  }
+  const list = Object.values(by).filter(c => Math.abs(c.total) > 0.004).sort((a, b) => b.total - a.total);
+  const T = { cur: 0, a30: 0, a60: 0, a90: 0, a91: 0, total: 0 };
+  for (const c of list) for (const k in T) T[k] += c[k];
+  pane.innerHTML = `<section class="panel"><div class="hd"><h2>Who owes the shop</h2><span class="acts"><button id="acsv" ${list.length ? '' : 'disabled'}>${icon('download')}Download CSV</button><button id="aprint" ${list.length ? '' : 'disabled'}>${icon('print')}Print</button></span></div>
+    ${list.length ? `<div class="scroll"><table class="stack aging"><thead><tr><th>Customer</th><th>Phone</th>${AGE.map(([, l]) => `<th class="num">${l}</th>`).join('')}<th class="num">Total</th></tr></thead><tbody>
+      ${list.map(c => `<tr class="click" data-c="${c.id}"><td><b>${esc(c.name)}</b><div class="muted small">${c.n} open invoice${c.n === 1 ? '' : 's'}</div></td><td class="nowrap">${esc(c.phone)}</td>${AGE.map(([k]) => `<td class="num ${['a60', 'a90', 'a91'].includes(k) && c[k] > 0 ? 'hot' : ''}">${c[k] ? money(c[k]) : ''}</td>`).join('')}<td class="num"><b>${money(c.total)}</b></td></tr>`).join('')}
+      <tr class="sumrow"><td><b>Everyone</b></td><td></td>${AGE.map(([k]) => `<td class="num"><b>${money(T[k])}</b></td>`).join('')}<td class="num"><b>${money(T.total)}</b></td></tr></tbody></table></div>`
+    : `<div class="empty">${icon('money')}<b>Nobody owes the shop</b>Unpaid invoices show up here, sorted by how late they are.</div>`}
+    <div class="ft">Days late count from each invoice’s due date. An invoice on Due on receipt terms is due the day it’s written.</div></section>`;
+  $$('tr[data-c]', pane).forEach(tr => { tr.onclick = () => { location.hash = 'customer-' + tr.dataset.c; }; });
+  const head = ['Customer', 'Phone', ...AGE.map(a => a[1]), 'Total'];
+  const body = list.map(c => [c.name, c.phone, ...AGE.map(([k]) => h2(c[k])), h2(c.total)]);
+  const ac = $('#acsv', pane);
+  if (ac) ac.onclick = () => download(`Who owes ${todayStr()}.csv`, [head, ...body, ['Everyone', '', ...AGE.map(([k]) => h2(T[k])), h2(T.total)]].map(r => r.map(csvCell).join(',')).join('\r\n'));
+  const ap = $('#aprint', pane);
+  if (ap) ap.onclick = () => printHtml(`<div class="hdr"><div><h1>Who owes the shop</h1>As of ${esc(fmtDate(todayStr()))}</div><img src="brand/logo.png" alt=""></div>
+    <table><thead><tr>${head.map((h, i) => `<th class="${i > 1 ? 'r' : ''}">${esc(h)}</th>`).join('')}</tr></thead><tbody>${list.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.phone)}</td>${AGE.map(([k]) => `<td class="r">${c[k] ? money(c[k]) : ''}</td>`).join('')}<td class="r"><b>${money(c.total)}</b></td></tr>`).join('')}
+    <tr><td><b>Everyone</b></td><td></td>${AGE.map(([k]) => `<td class="r"><b>${money(T[k])}</b></td>`).join('')}<td class="r"><b>${money(T.total)}</b></td></tr></tbody></table>`);
+}
+
+async function viewInvoice(id, token) {
+  const [inv, lines, pays] = await Promise.all([
+    q(sb.from('invoices').select('*, customers(*)').eq('id', id).maybeSingle()),
+    q(sb.from('invoice_lines').select('*').eq('invoice_id', id).order('sort')),
+    q(sb.from('payments').select('*').eq('invoice_id', id).order('paid_on').order('id')),
+  ]);
+  if (!live(token)) return;
+  if (!inv) { main.innerHTML = '<div class="panel"><div class="empty"><b>That invoice wasn’t found</b><a href="#invoices">Back to invoices</a></div></div>'; return; }
+  const c = inv.customers, k = invKey(inv), isVoid = inv.status === 'void';
+  const bal = Number(inv.balance), canPay = !isVoid && bal > 0;
+  const partsL = lines.filter(l => l.kind !== 'labor'), laborL = lines.filter(l => l.kind === 'labor');
+  const lineRow = l => `<tr><td>${l.kind === 'labor' ? esc(personName(l.employee_id)) : `<b>${esc(l.part_number || '')}</b>`}</td><td>${esc(l.description)}${l.taxable || inv.tax_exempt ? '' : ' <span class="tag">No tax</span>'}</td><td class="num">${l.kind === 'labor' ? h2(l.qty) + ' h' : qf(l.qty)}</td><td class="num">${money(l.unit_price)}</td><td class="num">${money(l.line_total)}</td></tr>`;
+  main.innerHTML = `${ph(`Invoice #${inv.id}`, `<a href="#customer-${c.id}">${esc(c.name)}</a>${inv.work_order_id ? `, from <a href="#wo-${inv.work_order_id}">work order #${inv.work_order_id}</a>` : ''}`,
+    `${canPay ? `<button class="primary" id="ipay">${icon('money')}Record payment</button>` : ''}<button id="iprint">${icon('print')}Print</button>${!isVoid && Number(inv.paid) === 0 ? `<button class="quiet danger" id="ivoid">${icon('ban')}Void</button>` : ''}`)}
+    ${isVoid ? `<div class="notice bad">${icon('ban')}<span>Voided ${esc(fmtDate((inv.voided_at || '').slice(0, 10)))}${inv.void_reason ? `: ${esc(inv.void_reason)}` : ''}. The work order is open again for changes.</span></div>` : ''}
+    <div class="kv"><div><span>Status</span><b style="font-size:20px">${invBadge(inv)}</b></div><div><span>Total</span><b>${money(inv.total)}</b></div><div><span>Paid</span><b>${money(inv.paid)}</b></div>
+      <div><span>Balance due</span><b class="${k === 'overdue' ? 'neg' : ''}">${isVoid ? 'None' : money(bal)}</b></div><div><span>Due</span><b class="${k === 'overdue' ? 'neg' : ''}">${esc(fmtDate(inv.due_date) || 'On receipt')}</b></div></div>
+    <section class="panel"><div class="doc"><div class="doc-top">
+        <div><h3>Bill to</h3><p><b>${esc(c.name)}</b>${custAddr(c) ? `<br>${custAddr(c)}` : ''}${c.phone ? `<br>${esc(c.phone)}` : ''}${c.email ? `<br>${esc(c.email)}` : ''}</p></div>
+        <dl class="facts"><dt>Invoice date</dt><dd>${esc(fmtDate(inv.invoice_date))}</dd><dt>Terms</dt><dd>${esc(inv.terms || 'Due on receipt')}</dd>
+          ${inv.po_number ? `<dt>PO number</dt><dd>${esc(inv.po_number)}</dd>` : ''}${inv.unit_label ? `<dt>Unit</dt><dd>${esc(inv.unit_label)}</dd>` : ''}${inv.tax_exempt ? '<dt>Sales tax</dt><dd>Exempt</dd>' : ''}</dl></div></div>
+      <div class="scroll"><table class="stack"><thead><tr><th>Part number</th><th>Description</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Amount</th></tr></thead><tbody>
+        ${partsL.length ? `<tr class="sec"><td colspan="5">Parts</td></tr>${partsL.map(lineRow).join('')}` : ''}
+        ${laborL.length ? `<tr class="sec"><td colspan="5">Labor</td></tr>${laborL.map(lineRow).join('')}` : ''}</tbody></table></div>
+      <div class="sumbox"><div><span>Parts</span><span>${money(inv.parts_total)}</span></div><div><span>Labor</span><span>${money(inv.labor_total)}</span></div>
+        <div><span>${inv.tax_exempt ? 'Sales tax, exempt' : `Sales tax ${qf(inv.tax_rate)}% on ${money(inv.taxable_total)}`}</span><span>${money(inv.tax)}</span></div>
+        <div class="t"><span>Total</span><span>${money(inv.total)}</span></div>${Number(inv.paid) ? `<div><span>Paid</span><span>−${money(inv.paid)}</span></div>` : ''}
+        ${isVoid ? '' : `<div class="due ${bal <= 0 ? 'zero' : ''}"><span>${bal <= 0 ? 'Paid in full' : 'Balance due'}</span><span>${money(Math.max(0, bal))}</span></div>`}</div></section>
+    <div class="cols2">
+      <section class="panel"><div class="hd"><h2>Payments</h2>${canPay ? `<button class="quiet" id="ipay2">${icon('plus')}Record payment</button>` : ''}</div>
+        ${pays.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>How</th><th>Reference</th><th>Taken by</th><th class="num">Amount</th><th></th></tr></thead><tbody>
+          ${pays.map(p => `<tr><td class="nowrap">${esc(fmtDate(p.paid_on))}</td><td>${esc(PAY[p.method] || p.method)}</td><td>${esc(p.reference || '')}</td><td>${esc(personName(p.received_by))}</td><td class="num">${money(p.amount)}</td><td class="num"><button class="quiet danger icon-only" data-rmp="${p.id}" aria-label="Remove payment">${icon('trash')}</button></td></tr>`).join('')}</tbody></table></div>`
+        : `<p class="empty">${isVoid ? 'No payments.' : 'No payments yet.'}</p>`}</section>
+      <section class="panel"><div class="hd"><h2>Note on this invoice</h2><span class="saved" id="insv"></span></div><div class="bd">
+        <textarea id="inote" placeholder="Prints on the invoice above the shop note" ${isVoid ? 'disabled' : ''}>${esc(inv.notes || '')}</textarea></div></section></div>`;
+  const again = () => route();
+  for (const b of ['#ipay', '#ipay2']) { const el = $(b); if (el) el.onclick = () => paymentDialog(inv, again); }
+  $('#iprint').onclick = () => printInvoice(inv, lines, pays);
+  const iv = $('#ivoid');
+  if (iv) iv.onclick = () => {
+    openDialog(`Void invoice #${inv.id}`, `<form id="vf"><p>Voiding keeps the invoice on record but takes it off the books. Work order #${inv.work_order_id || ''} opens again so you can fix it and invoice again.</p>
+      <div class="field"><label for="vr">Reason</label><input id="vr" name="reason" required placeholder="Wrong part billed"></div><button class="danger">Void invoice</button></form>`);
+    $('#vf', dlg).onsubmit = async e => {
+      e.preventDefault();
+      const v = fd(e.target);
+      await busy(e.submitter, async () => { await q(sb.rpc('void_invoice', { p_id: inv.id, p_reason: v.reason })); closeDialog(); ok(`Invoice #${inv.id} voided`); again(); });
+    };
+  };
+  $$('[data-rmp]').forEach(b => {
+    b.onclick = guard(async () => {
+      const p = pays.find(x => String(x.id) === b.dataset.rmp);
+      if (!await confirmBox('Remove payment', `Remove the ${money(p.amount)} ${PAY[p.method].toLowerCase()} payment from ${fmtDate(p.paid_on)}?`, 'Remove', true)) return;
+      await q(sb.from('payments').delete().eq('id', p.id));
+      ok('Payment removed');
+      again();
+    });
+  });
+  const note = $('#inote');
+  note.onchange = guard(async () => {
+    await q(sb.from('invoices').update({ notes: blank(note.value) }).eq('id', inv.id));
+    inv.notes = blank(note.value);
+    const s = $('#insv'); s.textContent = 'Saved'; setTimeout(() => { s.textContent = ''; }, 1800);
+  });
+}
+function paymentDialog(inv, after) {
+  const bal = Number(inv.balance);
+  const REF = { cash: ['Note', 'Optional'], check: ['Check number', ''], card: ['Last 4 digits or approval code', 'Optional'], other: ['How they paid', 'ACH, Zelle, trade'] };
+  let method = 'cash';
+  openDialog(`Payment on invoice #${inv.id}`, `<form id="payf"><p>Balance due <b style="font:700 22px/1 var(--cond)">${money(bal)}</b></p>
+    <label>How they paid</label><div class="seg" id="pmeth" style="margin:0 0 14px">${Object.entries(PAY).map(([k, v]) => `<button type="button" data-m="${k}" class="${k === method ? 'on' : ''}">${v}</button>`).join('')}</div>
+    <div class="grid2"><div class="field"><label for="pa">Amount</label><input id="pa" name="amount" inputmode="decimal" value="${bal.toFixed(2)}" required></div>
+      <div class="field"><label for="pd">Date</label><input id="pd" name="paid_on" type="date" value="${todayStr()}" required></div></div>
+    <div class="field"><label for="pr" id="prl">Note</label><input id="pr" name="reference" placeholder="Optional"></div>
+    <div class="notice info" id="pchg" hidden></div>
+    <p class="muted small">Card payments are recorded here, not charged. Run the card on your card machine as usual.</p>
+    <button class="primary">${icon('money')}Record payment</button></form>`);
+  const f = $('#payf', dlg), amt = $('#pa', dlg), chg = $('#pchg', dlg);
+  const upd = () => {
+    const a = num(amt.value);
+    const over = a !== null && a > bal + 0.004;
+    chg.hidden = !over;
+    if (over) chg.textContent = method === 'cash' ? `Change due ${money(a - bal)}. The payment is recorded as ${money(bal)}.` : `That’s more than the ${money(bal)} balance.`;
+  };
+  $$('[data-m]', dlg).forEach(b => {
+    b.onclick = () => {
+      method = b.dataset.m;
+      $$('[data-m]', dlg).forEach(x => x.classList.toggle('on', x === b));
+      $('#prl', dlg).textContent = REF[method][0];
+      $('#pr', dlg).placeholder = REF[method][1];
+      upd();
+    };
+  });
+  amt.oninput = upd;
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const v = fd(f);
+    let a = num(v.amount);
+    if (!(a > 0)) { toast('Enter the amount paid', 'err'); return; }
+    if (a > bal + 0.004) { if (method !== 'cash') { toast(`That’s more than the ${money(bal)} balance`, 'err'); return; } a = bal; }
+    await busy(e.submitter, async () => {
+      await q(sb.from('payments').insert({ invoice_id: inv.id, amount: r2(a), method, reference: blank(v.reference), paid_on: v.paid_on || todayStr() }));
+      closeDialog();
+      ok(r2(a) >= bal ? `Invoice #${inv.id} paid in full` : `${money(a)} recorded. ${money(bal - a)} still owed.`);
+      after();
+    });
+  };
+  setTimeout(() => { amt.focus(); amt.select(); }, 60);
+}
+function printInvoice(inv, lines, pays) {
+  const c = inv.customers;
+  const partsL = lines.filter(l => l.kind !== 'labor'), laborL = lines.filter(l => l.kind === 'labor');
+  const row = l => `<tr><td>${esc(l.kind === 'labor' ? '' : l.part_number || '')}</td><td>${esc(l.description)}</td><td class="r">${l.kind === 'labor' ? h2(l.qty) : qf(l.qty)}</td><td class="r">${money(l.unit_price)}</td><td class="r">${money(l.line_total)}</td></tr>`;
+  const bal = Number(inv.balance);
+  printHtml(`<div class="hdr"><div><img src="brand/logo.png" alt=""><p style="margin:8px 0 0">${shopBlock()}</p></div>
+      <div style="text-align:right"><h1>Invoice #${inv.id}</h1>Date ${esc(fmtDate(inv.invoice_date))}<br>${inv.due_date && inv.due_date !== inv.invoice_date ? `Due ${esc(fmtDate(inv.due_date))}<br>` : ''}Terms: ${esc(inv.terms || 'Due on receipt')}${inv.status === 'void' ? '<br><span class="void">VOID</span>' : ''}</div></div>
+    <div class="two"><div><h3>Bill to</h3><b>${esc(c.name)}</b>${custAddr(c) ? `<br>${custAddr(c)}` : ''}${c.phone ? `<br>${esc(c.phone)}` : ''}</div>
+      <div>${inv.work_order_id ? `<h3>Work order</h3>#${inv.work_order_id}<br>` : ''}${inv.po_number ? `<h3 style="margin-top:6px">PO number</h3>${esc(inv.po_number)}<br>` : ''}${inv.unit_label ? `<h3 style="margin-top:6px">Unit</h3>${esc(inv.unit_label)}` : ''}</div></div>
+    <table><thead><tr><th>Part number</th><th>Description</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr></thead><tbody>
+      ${partsL.length ? `<tr class="sec"><td colspan="5">Parts</td></tr>${partsL.map(row).join('')}` : ''}${laborL.length ? `<tr class="sec"><td colspan="5">Labor (hours)</td></tr>${laborL.map(row).join('')}` : ''}</tbody></table>
+    <div class="tot"><div><span>Parts</span><span>${money(inv.parts_total)}</span></div><div><span>Labor</span><span>${money(inv.labor_total)}</span></div>
+      <div><span>${inv.tax_exempt ? 'Sales tax (exempt)' : `Sales tax ${qf(inv.tax_rate)}%`}</span><span>${money(inv.tax)}</span></div>
+      <div class="big"><span>Total</span><span>${money(inv.total)}</span></div>
+      ${pays.length ? pays.map(p => `<div><span>Paid ${esc(PAY[p.method])} ${esc(fmtDate(p.paid_on))}${p.method === 'check' && p.reference ? ` #${esc(p.reference)}` : ''}</span><span>−${money(p.amount)}</span></div>`).join('') : ''}
+      ${inv.status === 'void' ? '' : `<div class="big"><span>${bal <= 0 ? 'Paid in full' : 'Balance due'}</span><span>${money(Math.max(0, bal))}</span></div>`}</div>
+    ${inv.notes || state.settings.invoice_note ? `<div class="note">${esc([inv.notes, state.settings.invoice_note].filter(Boolean).join('\n\n'))}</div>` : ''}`);
+}
+function printStatement(c, open) {
+  const list = [...open].sort((a, b) => (a.invoice_date < b.invoice_date ? -1 : 1));
+  const total = list.reduce((a, i) => a + Number(i.balance), 0);
+  const late = i => { const d = i.due_date ? Math.round((pdate(todayStr()) - pdate(i.due_date)) / 864e5) : 0; return d > 0 ? `${d} days` : ''; };
+  printHtml(`<div class="hdr"><div><img src="brand/logo.png" alt=""><p style="margin:8px 0 0">${shopBlock()}</p></div><div style="text-align:right"><h1>Statement</h1>${esc(fmtDate(todayStr()))}</div></div>
+    <div class="two"><div><h3>To</h3><b>${esc(c.name)}</b>${custAddr(c) ? `<br>${custAddr(c)}` : ''}</div><div><h3>Terms</h3>${esc(c.terms || 'Due on receipt')}</div></div>
+    <table><thead><tr><th>Invoice</th><th>Date</th><th>Due</th><th>Past due</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Balance</th></tr></thead><tbody>
+      ${list.map(i => `<tr><td>#${i.id}</td><td>${esc(fmtDate(i.invoice_date))}</td><td>${esc(fmtDate(i.due_date))}</td><td>${late(i)}</td><td class="r">${money(i.total)}</td><td class="r">${money(i.paid)}</td><td class="r">${money(i.balance)}</td></tr>`).join('')}</tbody></table>
+    <div class="tot"><div class="big"><span>Amount due</span><span>${money(total)}</span></div></div>
+    ${state.settings.invoice_note ? `<div class="note">${esc(state.settings.invoice_note)}</div>` : ''}`);
+}
+
+/* ---------- Photos on work orders ---------- */
+async function shrinkPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const sc = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(img.naturalWidth * sc);
+    cv.height = Math.round(img.naturalHeight * sc);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.82));
+    return blob ? { blob, ext: 'jpg', type: 'image/jpeg' } : null;
+  } catch { return null; } finally { URL.revokeObjectURL(url); }
+}
+async function uploadPhoto(woId, file) {
+  const small = await shrinkPhoto(file);
+  const up = small || { blob: file, ext: (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg', type: file.type || 'image/jpeg' };
+  const path = `${woId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${up.ext}`;
+  const { error } = await sb.storage.from('wo-photos').upload(path, up.blob, { contentType: up.type, upsert: false });
+  if (error) throw error;
+  try { await q(sb.from('wo_photos').insert({ work_order_id: woId, path })); }
+  catch (e) { await sb.storage.from('wo-photos').remove([path]); throw e; }
+}
+async function photosPanel(box, woId, canAdd) {
+  const rows = await q(sb.from('wo_photos').select('*').eq('work_order_id', woId).order('id'));
+  const urls = {};
+  if (rows.length) {
+    const { data, error } = await sb.storage.from('wo-photos').createSignedUrls(rows.map(r => r.path), 3600);
+    if (error) throw error;
+    for (const d of data || []) if (d.signedUrl) urls[d.path] = d.signedUrl;
+  }
+  box.innerHTML = `<div class="hd"><h2>Photos${rows.length ? ` <span class="muted" style="font-weight:500">${rows.length}</span>` : ''}</h2>${canAdd ? `<button class="quiet" id="phadd">${icon('photo')}Add photos</button><input type="file" id="phfile" accept="image/*" multiple hidden>` : ''}</div>
+    ${rows.length ? `<div class="photos">${rows.map((r, i) => `<button class="ph-t" data-ph="${i}" aria-label="Open photo ${i + 1}${r.caption ? ': ' + esc(r.caption) : ''}">${urls[r.path] ? `<img src="${esc(urls[r.path])}" alt="" loading="lazy">` : ''}</button>`).join('')}</div>`
+      : `<p class="empty" style="padding:16px">${canAdd ? 'No photos yet. Take before and after shots, damage and serial plates.' : 'No photos.'}</p>`}`;
+  const again = () => photosPanel(box, woId, canAdd).catch(fail);
+  const add = $('#phadd', box), file = $('#phfile', box);
+  if (add) {
+    add.onclick = () => file.click();
+    file.onchange = guard(async () => {
+      const files = [...file.files];
+      file.value = '';
+      if (!files.length) return;
+      add.disabled = true;
+      let n = 0;
+      try {
+        for (const f of files) { add.textContent = `Uploading ${n + 1} of ${files.length}`; await uploadPhoto(woId, f); n++; }
+        ok(`${n} photo${n === 1 ? '' : 's'} added`);
+      } finally { again(); }
+    });
+  }
+  $$('[data-ph]', box).forEach(b => { b.onclick = () => { const r = rows[+b.dataset.ph]; photoDialog(r, urls[r.path], again); }; });
+}
+function photoDialog(r, url, after) {
+  const mine = isStaff() || r.taken_by === state.me.id;
+  openDialog('Photo', `<div class="lightbox">${url ? `<img src="${esc(url)}" alt="${esc(r.caption || 'Work order photo')}">` : '<p class="muted">This photo couldn’t be loaded.</p>'}</div>
+    <p class="muted small" style="margin:10px 0">Added by ${esc(personName(r.taken_by) || 'a former employee')}, ${esc(fmtWhen(r.created_at))}</p>
+    ${mine ? `<form id="capf" class="row" style="flex-wrap:nowrap"><input name="caption" value="${esc(r.caption || '')}" placeholder="Caption, like Driver side before" aria-label="Caption"><button>Save</button></form>` : r.caption ? `<p>${esc(r.caption)}</p>` : ''}
+    <div class="row" style="margin-top:12px">${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener">${icon('download')}Full size</a>` : ''}${mine ? `<button class="quiet danger" id="phdel">${icon('trash')}Delete photo</button>` : ''}</div>`, { wide: true });
+  const cf = $('#capf', dlg);
+  if (cf) cf.onsubmit = async e => { e.preventDefault(); await busy(e.submitter, async () => { await q(sb.from('wo_photos').update({ caption: blank(cf.caption.value) }).eq('id', r.id)); closeDialog(); ok('Caption saved'); after(); }); };
+  const del = $('#phdel', dlg);
+  if (del) del.onclick = guard(async () => {
+    if (!await confirmBox('Delete photo', 'Delete this photo for good?', 'Delete', true)) return;
+    await q(sb.from('wo_photos').delete().eq('id', r.id));
+    await sb.storage.from('wo-photos').remove([r.path]);
+    ok('Photo deleted');
+    after();
+  });
+}
+
+/* ---------- Parts orders: special orders, purchase orders, reorder list ---------- */
+const SO_SEL = '*, customers(id, name), vendors(name), units(unit_number, year, make, model)';
+async function openPoLines() {
+  return q(sb.from('po_lines').select('special_order_id, po_id, purchase_orders!inner(status)').not('special_order_id', 'is', null).in('purchase_orders.status', ['draft', 'ordered']).limit(5000));
+}
+async function viewOrders(_, token) {
+  let tab = store.get('ordersTab', 'special');
+  if (!['special', 'pos', 'reorder'].includes(tab)) tab = 'special';
+  main.innerHTML = `${ph('Parts orders', 'Parts ordered for customers, purchase orders to vendors, and parts running low.', `<button id="onewpo">${icon('plus')}Purchase order</button><button class="primary" id="onewso">${icon('plus')}Special order</button>`)}
+    <div class="tabs" id="otabs">${[['special', 'Special orders'], ['pos', 'Purchase orders'], ['reorder', 'Reorder list']].map(([k, v]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${v}</button>`).join('')}</div><div id="opane">${skel()}</div>`;
+  const show = async k => {
+    store.set('ordersTab', k);
+    $$('#otabs button').forEach(b => b.classList.toggle('on', b.dataset.t === k));
+    await ORDERS[k]($('#opane'), token, () => show(k));
+  };
+  $('#onewso').onclick = guard(() => soDialog(null, {}, () => show('special')));
+  $('#onewpo').onclick = () => newPODialog();
+  $$('#otabs button').forEach(b => { b.onclick = () => show(b.dataset.t).catch(fail); });
+  await show(tab);
+}
+const SO_FILT = { waiting: ['Waiting', ['to_order', 'ordered']], arrived: ['Arrived', ['arrived']], on_wo: ['On work orders', ['on_wo']], cancelled: ['Cancelled', ['cancelled']], all: ['All', null] };
+const SO_ORDER = { to_order: 0, ordered: 1, arrived: 2, on_wo: 3, cancelled: 4 };
+const ORDERS = {
+  async special(pane, token, again) {
+    const f = { f: 'waiting', vendor: '', q: '', ...store.get('soFilter', {}) };
+    if (!SO_FILT[f.f]) f.f = 'waiting';
+    const [rows, onPo] = await Promise.all([q(sb.from('special_orders').select(SO_SEL).order('id', { ascending: false }).limit(1000)), openPoLines()]);
+    if (!live(token)) return;
+    const poOf = {};
+    for (const l of onPo) poOf[l.special_order_id] = l.po_id;
+    const vendors = [...new Map(rows.filter(o => o.vendor_id).map(o => [String(o.vendor_id), o.vendors?.name || ''])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+    const cnt = k => rows.filter(o => !SO_FILT[k][1] || SO_FILT[k][1].includes(o.status)).length;
+    pane.innerHTML = `<section class="panel"><div class="hd"><span class="seg" id="sof">${Object.entries(SO_FILT).map(([k, v]) => `<button data-f="${k}" class="${k === f.f ? 'on' : ''}">${v[0]}${k === 'all' ? '' : ` ${cnt(k)}`}</button>`).join('')}</span>
+        <select id="sov" style="width:auto;max-width:220px" aria-label="Vendor"><option value="">Every vendor</option>${vendors.map(([id, n]) => `<option value="${id}" ${id === f.vendor ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+        <input id="soq" data-search placeholder="Customer or part" value="${esc(f.q)}" autocomplete="off" style="flex:1 1 180px" aria-label="Search special orders"></div>
+      <div class="bulk" id="sobulk" hidden><span id="socnt"></span><span class="acts"><button class="mini" data-b="ordered">Mark ordered</button><button class="mini good" data-b="arrived">${icon('arrived')}Mark arrived</button><button class="mini primary" data-b="move">Move to work order</button></span></div>
+      <div id="solist"></div></section>`;
+    const draw = () => {
+      const fk = $('#sof .on', pane).dataset.f, vend = $('#sov', pane).value, text = $('#soq', pane).value.trim().toLowerCase();
+      store.set('soFilter', { f: fk, vendor: vend, q: $('#soq', pane).value.trim() });
+      const list = rows.filter(o => (!SO_FILT[fk][1] || SO_FILT[fk][1].includes(o.status)) && (!vend || String(o.vendor_id) === vend)
+        && (!text || words(text).every(w => `${o.customers?.name} ${o.part_number} ${o.description} ${o.vendor_ref}`.toLowerCase().includes(w.toLowerCase()))))
+        .sort((a, b) => SO_ORDER[a.status] - SO_ORDER[b.status] || (a.vendors?.name || '').localeCompare(b.vendors?.name || '') || a.id - b.id);
+      const act = o => o.status === 'to_order' ? `<button class="mini" data-one="ordered" data-id="${o.id}">Ordered</button>`
+        : o.status === 'ordered' ? `<button class="mini good" data-one="arrived" data-id="${o.id}">Arrived</button>`
+          : o.status === 'arrived' ? `<button class="mini primary" data-one="move" data-id="${o.id}">To work order</button>`
+            : o.status === 'on_wo' && o.work_order_id ? `<a href="#wo-${o.work_order_id}">Work order #${o.work_order_id}</a>` : '';
+      $('#solist', pane).innerHTML = list.length ? `<div class="scroll"><table class="stack"><thead><tr><th class="chk"><input type="checkbox" id="soall" aria-label="Select all"></th><th>Customer</th><th>Part</th><th class="num">Qty</th><th>Vendor</th><th>Status</th><th>Ordered</th><th>Expected</th><th></th></tr></thead><tbody>
+        ${list.map(o => `<tr class="click ${o.status === 'on_wo' || o.status === 'cancelled' ? 'gone' : ''}" data-row="${o.id}"><td class="chk">${['on_wo', 'cancelled'].includes(o.status) ? '' : `<input type="checkbox" data-pick="${o.id}" aria-label="Select">`}</td>
+          <td><b>${esc(o.customers?.name || '')}</b>${o.units ? `<div class="muted small">${esc(unitLabel(o.units))}</div>` : ''}</td>
+          <td><span class="strike"><b>${esc(o.part_number || '')}</b> ${esc(o.description)}</span>${o.vendor_ref ? `<div class="muted small">Order ${esc(o.vendor_ref)}</div>` : ''}</td><td class="num">${qf(o.qty)}</td>
+          <td>${esc(o.vendors?.name || '')}</td><td>${soBadge(o)}${poOf[o.id] ? ` <a class="tag" href="#po-${poOf[o.id]}">PO #${poOf[o.id]}</a>` : ''}</td>
+          <td class="nowrap">${o.ordered_at ? esc(fmtDate(o.ordered_at.slice(0, 10))) : ''}</td><td class="nowrap ${o.status === 'ordered' && o.expected_date && o.expected_date < todayStr() ? 'low' : ''}">${esc(fmtDate(o.expected_date))}</td><td class="num nowrap">${act(o)}</td></tr>`).join('')}</tbody></table></div>`
+        : `<div class="empty">${icon('orders')}<b>${text || vend ? 'Nothing matches' : fk === 'waiting' ? 'Nothing on order' : 'Nothing here'}</b>${fk === 'waiting' && !text && !vend ? 'Use Special order to log a part you’re ordering for a customer.' : ''}</div>`;
+      const sel = () => $$('[data-pick]', pane).filter(c => c.checked).map(c => rows.find(o => String(o.id) === c.dataset.pick));
+      const bulk = () => { const s = sel(); $('#sobulk', pane).hidden = !s.length; $('#socnt', pane).textContent = `${s.length} selected`; };
+      $$('[data-pick]', pane).forEach(c => { c.onclick = e => e.stopPropagation(); c.onchange = bulk; });
+      const all = $('#soall', pane);
+      if (all) all.onchange = () => { $$('[data-pick]', pane).forEach(c => { c.checked = all.checked; }); bulk(); };
+      $$('tr[data-row]', pane).forEach(tr => { tr.onclick = e => { if (e.target.closest('button,a,input')) return; soDialog(rows.find(o => String(o.id) === tr.dataset.row), {}, again).catch(fail); }; });
+      $$('[data-one]', pane).forEach(b => { b.onclick = guard(() => soAction(b.dataset.one, [rows.find(o => String(o.id) === b.dataset.id)], again)); });
+      $$('[data-b]', pane).forEach(b => { b.onclick = guard(() => soAction(b.dataset.b, sel(), again)); });
+      bulk();
+    };
+    $$('#sof button', pane).forEach(b => { b.onclick = () => { $$('#sof button', pane).forEach(x => x.classList.toggle('on', x === b)); draw(); }; });
+    $('#sov', pane).onchange = draw;
+    let t = 0;
+    $('#soq', pane).oninput = () => { clearTimeout(t); t = setTimeout(draw, 200); };
+    draw();
+  },
+
+  async pos(pane, token) {
+    let f = store.get('poFilter', 'open');
+    const rows = await q(sb.from('purchase_orders').select('*, vendors(name), po_lines(qty, qty_received, unit_cost)').order('id', { ascending: false }).limit(300));
+    if (!live(token)) return;
+    const F = { open: ['Open', ['draft', 'ordered']], received: ['Received', ['received']], cancelled: ['Cancelled', ['cancelled']], all: ['All', null] };
+    if (!F[f]) f = 'open';
+    pane.innerHTML = `<section class="panel"><div class="hd"><span class="seg" id="pof">${Object.entries(F).map(([k, v]) => `<button data-f="${k}" class="${k === f ? 'on' : ''}">${v[0]}</button>`).join('')}</span></div><div id="polist"></div></section>`;
+    const draw = () => {
+      const k = $('#pof .on', pane).dataset.f;
+      store.set('poFilter', k);
+      const list = rows.filter(p => !F[k][1] || F[k][1].includes(p.status));
+      $('#polist', pane).innerHTML = list.length ? `<div class="scroll"><table class="stack"><thead><tr><th>PO</th><th>Vendor</th><th>Status</th><th>Created</th><th>Ordered</th><th>Expected</th><th class="num">Lines</th><th class="num">Cost</th></tr></thead><tbody>
+        ${list.map(p => `<tr class="click" data-po="${p.id}"><td><b>#${p.id}</b></td><td>${esc(p.vendors?.name || '')}</td><td>${badge(p.status, PO_ST[p.status])}</td><td class="nowrap">${esc(fmtDate(p.created_at.slice(0, 10)))}</td><td class="nowrap">${p.ordered_at ? esc(fmtDate(p.ordered_at.slice(0, 10))) : ''}</td><td class="nowrap">${esc(fmtDate(p.expected_date))}</td>
+          <td class="num">${p.po_lines.length}</td><td class="num">${money(p.po_lines.reduce((a, l) => a + l.qty * (Number(l.unit_cost) || 0), 0))}</td></tr>`).join('')}</tbody></table></div>`
+        : `<div class="empty">${icon('orders')}<b>No purchase orders here</b>Start one with Purchase order, or from the Reorder list.</div>`;
+      $$('tr[data-po]', pane).forEach(tr => { tr.onclick = () => { location.hash = 'po-' + tr.dataset.po; }; });
+    };
+    $$('#pof button', pane).forEach(b => { b.onclick = () => { $$('#pof button', pane).forEach(x => x.classList.toggle('on', x === b)); draw(); }; });
+    draw();
+  },
+
+  async reorder(pane, token) {
+    const [items, sos, onPo] = await Promise.all([q(sb.rpc('reorder_list')), q(sb.from('special_orders').select(SO_SEL).eq('status', 'to_order').order('id')), openPoLines()]);
+    if (!live(token)) return;
+    const busySo = new Set(onPo.map(l => l.special_order_id));
+    const freeSo = sos.filter(o => !busySo.has(o.id));
+    const target = i => Number(i.max_qty) > 0 ? Number(i.max_qty) : Number(i.reorder_point) * 2;
+    const sugg = i => Math.max(0, Math.ceil(target(i) - Number(i.qty_on_hand) - Number(i.on_order)));
+    const groups = {};
+    for (const i of items) (groups[i.vendor_id || 0] = groups[i.vendor_id || 0] || { items: [], sos: [] }).items.push(i);
+    for (const o of freeSo) (groups[o.vendor_id || 0] = groups[o.vendor_id || 0] || { items: [], sos: [] }).sos.push(o);
+    const vname = id => state.vendors.find(v => v.id === Number(id))?.name || 'Vendor';
+    const keys = Object.keys(groups).filter(k => k !== '0').sort((a, b) => vname(a).localeCompare(vname(b)));
+    if (groups[0]) keys.push('0');
+    pane.innerHTML = keys.length ? keys.map(k => {
+      const g = groups[k], nov = k === '0';
+      return `<section class="panel" data-v="${k}"><div class="hd"><h2>${nov ? 'No vendor set' : esc(vname(k))}</h2>${nov ? '' : `<button class="primary mini" data-mk="${k}">${icon('plus')}Create purchase order</button>`}</div>
+        ${nov ? '<div class="notice" style="margin:12px 16px 0">Give these parts a vendor so they can go on a purchase order.</div>' : ''}
+        <div class="scroll"><table class="stack"><thead><tr>${nov ? '' : '<th class="chk"></th>'}<th>Part</th><th class="num">On hand</th><th class="num">Reorder at</th><th class="num">Stock up to</th><th class="num">On order</th><th class="num">Order</th><th class="num">Cost each</th></tr></thead><tbody>
+        ${g.sos.map(o => `<tr>${nov ? '' : `<td class="chk"><input type="checkbox" data-so="${o.id}" checked aria-label="Include"></td>`}<td><b>${esc(o.part_number || '')}</b> ${esc(o.description)}<div class="muted small">Special order for ${esc(o.customers?.name || '')}</div></td><td></td><td></td><td></td><td></td><td class="num">${qf(o.qty)}</td><td class="num">${o.unit_cost === null ? '' : money(o.unit_cost)}</td></tr>`).join('')}
+        ${g.items.map(i => { const s = sugg(i); return `<tr>${nov ? '' : `<td class="chk"><input type="checkbox" data-it="${i.item_id}" ${s > 0 ? 'checked' : ''} aria-label="Include"></td>`}<td>${nov ? `<a href="#item-${i.item_id}"><b>${esc(i.part_number)}</b></a>` : `<b>${esc(i.part_number)}</b>`} ${esc(i.description)}</td>
+          <td class="num ${Number(i.qty_on_hand) < 0 ? 'neg' : 'low'}">${qf(i.qty_on_hand)}</td><td class="num">${qf(i.reorder_point)}</td><td class="num">${Number(i.max_qty) ? qf(i.max_qty) : '<span class="muted">' + qf(target(i)) + '</span>'}</td><td class="num">${Number(i.on_order) ? qf(i.on_order) : ''}</td>
+          <td class="num">${nov ? qf(s) : `<input data-q="${i.item_id}" value="${s || ''}" placeholder="0" inputmode="decimal" style="width:76px;text-align:right" aria-label="Quantity to order">`}</td><td class="num">${i.cost === null ? '' : money(i.cost)}</td></tr>`; }).join('')}</tbody></table></div></section>`;
+    }).join('') + '<p class="muted small">Parts show here when on hand drops to the reorder point. The order quantity fills the shelf back to “Stock up to,” or twice the reorder point when that’s blank, minus what’s already on order.</p>'
+      : `<section class="panel"><div class="empty">${icon('check')}<b>Nothing to reorder</b>Parts show up here when they drop to their reorder point. Set reorder points on each part’s Details tab.</div></section>`;
+    $$('[data-mk]', pane).forEach(b => {
+      b.onclick = guard(async () => {
+        const sec = b.closest('[data-v]'), vid = Number(b.dataset.mk), g = groups[b.dataset.mk];
+        const lines = [];
+        for (const c of $$('[data-so]', sec).filter(x => x.checked)) {
+          const o = g.sos.find(x => String(x.id) === c.dataset.so);
+          lines.push({ special_order_id: o.id, item_id: o.item_id, part_number: o.part_number, description: o.description, qty: o.qty, unit_cost: o.unit_cost });
+        }
+        for (const c of $$('[data-it]', sec).filter(x => x.checked)) {
+          const i = g.items.find(x => String(x.item_id) === c.dataset.it), n = num($(`[data-q="${i.item_id}"]`, sec).value);
+          if (n > 0) lines.push({ item_id: i.item_id, part_number: i.part_number, description: i.description, qty: n, unit_cost: i.cost });
+        }
+        if (!lines.length) { toast('Check at least one part with a quantity', 'err'); return; }
+        b.disabled = true;
+        const po = await q(sb.from('purchase_orders').insert({ vendor_id: vid }).select('id').single());
+        await q(sb.from('po_lines').insert(lines.map(l => ({ ...l, po_id: po.id }))));
+        ok(`Purchase order #${po.id} created`);
+        location.hash = 'po-' + po.id;
+      });
+    });
+  },
+};
+
+async function soAction(kind, list, after) {
+  list = list.filter(Boolean);
+  if (!list.length) return;
+  if (kind === 'ordered') {
+    const todo = list.filter(o => o.status === 'to_order');
+    if (!todo.length) { toast('Those are already ordered', 'err'); return; }
+    markOrderedDialog(todo, after);
+  } else if (kind === 'arrived') {
+    const todo = list.filter(o => ['to_order', 'ordered'].includes(o.status));
+    if (!todo.length) { toast('Those aren’t waiting to arrive', 'err'); return; }
+    const n = await q(sb.rpc('special_arrived', { p_ids: todo.map(o => o.id) }));
+    ok(`${n} part${n === 1 ? '' : 's'} marked arrived`);
+    const custs = new Set(todo.map(o => o.customer_id));
+    if (custs.size === 1 && await confirmBox('Parts arrived', `Put ${n === 1 ? 'it' : 'them'} on a work order for ${todo[0].customers?.name || 'the customer'} and set up the appointment now?`, 'Move to work order')) {
+      await moveDialog(todo.map(o => ({ ...o, status: 'arrived' })), after);
+    } else after();
+  } else if (kind === 'move') {
+    await moveDialog(list, after);
+  }
+}
+function markOrderedDialog(list, after) {
+  const vend = [...new Set(list.map(o => o.vendors?.name).filter(Boolean))].join(', ');
+  openDialog(list.length === 1 ? 'Mark ordered' : `Mark ${list.length} parts ordered`, `<form id="mof"><p>${list.map(o => `<b>${esc(o.part_number || '')}</b> ${esc(o.description)}`).join('<br>')}</p>${vend ? `<p class="muted">From ${esc(vend)}</p>` : ''}
+    <div class="grid2"><div class="field"><label for="mo1">Vendor order or confirmation number</label><input id="mo1" name="ref"></div><div class="field"><label for="mo2">Expected</label><input id="mo2" type="date" name="exp"></div></div>
+    <button class="primary">Mark ordered</button></form>`);
+  $('#mof', dlg).onsubmit = async e => {
+    e.preventDefault();
+    const v = fd(e.target);
+    const patch = { status: 'ordered', ordered_at: new Date().toISOString() };
+    if (blank(v.ref)) patch.vendor_ref = v.ref;
+    if (blank(v.exp)) patch.expected_date = v.exp;
+    await busy(e.submitter, async () => {
+      await q(sb.from('special_orders').update(patch).in('id', list.map(o => o.id)).eq('status', 'to_order'));
+      closeDialog();
+      ok(`${list.length} part${list.length === 1 ? '' : 's'} marked ordered`);
+      after();
+    });
+  };
+}
+async function moveDialog(list, after) {
+  const custId = list[0].customer_id;
+  if (list.some(o => o.customer_id !== custId)) { toast('Pick parts for one customer at a time', 'err'); return; }
+  if (list.some(o => o.status !== 'arrived')) { toast('Only parts that have arrived can go on a work order. Mark them arrived first.', 'err'); return; }
+  const [wos, units, cust] = await Promise.all([
+    q(sb.from('work_orders').select('id, status, scheduled_date, complaint, units(unit_number, year, make, model)').eq('customer_id', custId).eq('kind', 'job').in('status', OPEN).order('id', { ascending: false })),
+    q(sb.from('units').select('*').eq('customer_id', custId).eq('active', true).order('unit_number')),
+    q(sb.from('customers').select('id, name').eq('id', custId).single()),
+  ]);
+  const unitId = list.find(o => o.unit_id)?.unit_id || (units.length === 1 ? units[0].id : '');
+  const techs = state.people.filter(p => p.active);
+  openDialog('Move to a work order', `<form id="mvf"><p><b>${esc(cust.name)}</b>: ${list.map(o => `${qf(o.qty)} × ${esc(o.description)}`).join(', ')}</p>
+    <label class="radio"><input type="radio" name="dest" value="new" checked><span><b>New work order and appointment</b><br><span class="muted small">Puts the job on the schedule board for the day and tech you pick</span></span></label>
+    ${wos.map(w => `<label class="radio"><input type="radio" name="dest" value="${w.id}"><span><b>Add to work order #${w.id}</b><br><span class="muted small">${esc(unitLabel(w.units) || 'No unit')}, ${w.scheduled_date ? esc(fmtDate(w.scheduled_date)) : 'not scheduled'}${w.complaint ? `. ${esc(w.complaint.slice(0, 70))}` : ''}</span></span></label>`).join('')}
+    <div id="mvnew" style="margin-top:12px"><div class="grid2">
+      <div class="field"><label for="mv1">Day</label><input id="mv1" type="date" name="day"></div>
+      <div class="field"><label for="mv2">Drop-off time</label><input id="mv2" type="time" name="time"></div>
+      <div class="field"><label for="mv3">Tech</label><select id="mv3" name="tech"><option value="">Unassigned</option>${techs.map(p => `<option value="${p.id}">${esc(p.full_name)}</option>`).join('')}</select></div>
+      <div class="field"><label for="mv4">Estimated hours</label><input id="mv4" name="hours" inputmode="decimal"></div>
+      <div class="field"><label for="mv5">Unit</label><select id="mv5" name="unit"><option value="">No unit</option>${units.map(u => `<option value="${u.id}" ${u.id === unitId ? 'selected' : ''}>${esc(unitLabel(u) || u.vin || 'Unit')}</option>`).join('')}</select></div></div>
+      <div class="field"><label for="mv6">Complaint</label><textarea id="mv6" name="complaint">${esc('Install ' + list.map(o => o.description).join(', '))}</textarea></div></div>
+    <button class="primary">${icon('check')}Move ${list.length === 1 ? 'part' : `${list.length} parts`}</button></form>`, { wide: true });
+  const f = $('#mvf', dlg);
+  const tog = () => { $('#mvnew', dlg).hidden = f.dest.value !== 'new'; };
+  $$('[name=dest]', dlg).forEach(r => { r.onchange = tog; });
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const v = fd(f);
+    if (v.time && !v.day) { toast('Pick a day for the drop-off time', 'err'); return; }
+    await busy(e.submitter, async () => {
+      let woId = Number(v.dest);
+      if (v.dest === 'new') {
+        const wo = await q(sb.from('work_orders').insert({ customer_id: custId, unit_id: num(v.unit), complaint: blank(v.complaint), scheduled_date: blank(v.day), assigned_to: blank(v.tech), est_hours: num(v.hours) }).select('id').single());
+        woId = wo.id;
+        if (v.day && v.time) await q(sb.from('schedule_events').insert({ kind: 'appointment', title: `Drop-off for #${woId}`, event_date: v.day, start_time: v.time, customer_id: custId, tech_id: blank(v.tech) }));
+      }
+      const n = await q(sb.rpc('special_to_wo', { p_ids: list.map(o => o.id), p_work_order_id: woId }));
+      closeDialog();
+      ok(`${n} part${n === 1 ? '' : 's'} moved to work order #${woId}`);
+      if (location.hash === '#wo-' + woId) route(); else location.hash = 'wo-' + woId;
+    });
+  };
+}
+async function soDialog(o, pre = {}, after = () => {}) {
+  let cust = o ? { id: o.customer_id, name: o.customers?.name } : pre.customer || null;
+  if (o && !cust.name) cust.name = (await q(sb.from('customers').select('name').eq('id', o.customer_id).single())).name;
+  if (o && o.vendor_id && !o.vendors) o.vendors = { name: state.vendors.find(v => v.id === o.vendor_id)?.name || '' };
+  let itemId = o?.item_id || null;
+  const isNew = !o, editable = isNew || ['to_order', 'ordered', 'arrived'].includes(o.status);
+  const dis = editable ? '' : 'disabled';
+  openDialog(isNew ? 'New special order' : `Special order #${o.id}`, `<form id="sof2">${vendorList()}
+    ${o ? `<p class="row">${soBadge(o)}${o.ordered_at ? `<span class="muted small">Ordered ${esc(fmtDate(o.ordered_at.slice(0, 10)))}</span>` : ''}${o.arrived_at ? `<span class="muted small">Arrived ${esc(fmtDate(o.arrived_at.slice(0, 10)))}</span>` : ''}${o.work_order_id ? `<a href="#wo-${o.work_order_id}">Work order #${o.work_order_id}</a>` : ''}</p>` : ''}
+    <div class="field"><label>Customer</label><div class="row"><b id="socn">${cust ? esc(cust.name) : 'None chosen'}</b>${isNew ? `<button type="button" id="socp">${cust ? 'Change' : 'Choose customer'}</button>` : ''}</div></div>
+    <div class="grid2">
+      <div class="field"><label for="so2">Vendor it’s coming from</label><input id="so2" name="vendor" list="vendors" required value="${esc(o?.vendors?.name || '')}" ${dis}></div>
+      <div class="field"><label for="so1">Unit</label><select id="so1" name="unit_id" ${dis}><option value="">No unit</option></select></div>
+      <div class="field"><label for="so3">Part number</label><div class="row" style="flex-wrap:nowrap"><input id="so3" name="part_number" value="${esc(o?.part_number || '')}" autocapitalize="characters" spellcheck="false" ${dis}>${editable ? `<button type="button" id="sofind" class="icon-only" aria-label="Find in inventory" title="Find in inventory">${icon('search')}</button>` : ''}</div></div>
+      <div class="field"><label for="so4">Description</label><input id="so4" name="description" required value="${esc(o?.description || '')}" ${dis}></div>
+      <div class="field"><label for="so5">Quantity</label><input id="so5" name="qty" inputmode="decimal" value="${o ? qf(o.qty) : 1}" required ${dis}></div>
+      <div class="field"><label for="so6">Vendor order number</label><input id="so6" name="vendor_ref" value="${esc(o?.vendor_ref || '')}" ${dis}></div>
+      <div class="field"><label for="so7">Cost each</label><input id="so7" name="unit_cost" inputmode="decimal" value="${o?.unit_cost ?? ''}" ${dis}></div>
+      <div class="field"><label for="so8">Price to customer, each</label><input id="so8" name="unit_price" inputmode="decimal" value="${o?.unit_price ?? ''}" ${dis}></div>
+      <div class="field"><label for="so9">Deposit taken, for your records</label><input id="so9" name="deposit" inputmode="decimal" value="${o?.deposit ?? ''}" ${dis}></div>
+      <div class="field"><label for="so10">Expected</label><input id="so10" type="date" name="expected_date" value="${esc(o?.expected_date || '')}" ${dis}></div></div>
+    <div class="field"><label for="so11">Notes</label><textarea id="so11" name="notes" ${dis}>${esc(o?.notes || '')}</textarea></div>
+    <p class="muted small" id="solink">${itemId ? 'Linked to an inventory part. It goes into stock when it arrives and comes out when it goes on the work order.' : ''}</p>
+    <div class="row">${editable ? `<button class="primary">${isNew ? 'Save special order' : 'Save changes'}</button>` : ''}
+      ${o?.status === 'to_order' ? '<button type="button" data-st="ordered">Mark ordered</button>' : ''}
+      ${o && ['to_order', 'ordered'].includes(o.status) ? `<button type="button" class="good" data-st="arrived">${icon('arrived')}Mark arrived</button>` : ''}
+      ${o?.status === 'arrived' ? '<button type="button" class="primary" data-st="move">Move to work order</button>' : ''}
+      ${o && ['to_order', 'ordered'].includes(o.status) ? '<button type="button" class="quiet danger" data-st="cancel">Cancel order</button>' : ''}
+      ${o?.status === 'cancelled' ? `<button type="button" data-st="reopen">${icon('undo')}Reopen</button>` : ''}</div></form>`, { wide: true });
+  const f = $('#sof2', dlg);
+  const loadUnits = async () => {
+    const sel = $('#so1', dlg);
+    if (!cust) { sel.innerHTML = '<option value="">Choose a customer first</option>'; return; }
+    const units = await q(sb.from('units').select('*').eq('customer_id', cust.id).eq('active', true).order('unit_number'));
+    const cur = o?.unit_id || pre.unitId || '';
+    sel.innerHTML = '<option value="">No unit</option>' + units.map(u => `<option value="${u.id}" ${u.id === cur ? 'selected' : ''}>${esc(unitLabel(u) || u.vin || 'Unit')}</option>`).join('');
+  };
+  await loadUnits();
+  const cp = $('#socp', dlg);
+  if (cp) cp.onclick = guard(async () => {
+    const keep = fd(f);
+    const c = await pickCustomer();
+    await soDialog(null, { ...pre, customer: c || cust, keep }, after);
+  });
+  if (pre.keep) for (const [k, v] of Object.entries(pre.keep)) { const el = f.elements[k]; if (el && !el.disabled) el.value = v; }
+  if (pre.keep?.item_id) itemId = pre.keep.item_id;
+  const fi = $('#sofind', dlg);
+  if (fi) fi.onclick = guard(async () => {
+    const keep = fd(f);
+    const it = await pickItem('Find the part in inventory');
+    let cost = null;
+    if (it) cost = (await q(sb.from('item_costs').select('cost').eq('item_id', it.id).maybeSingle()))?.cost ?? null;
+    const full = it ? await q(sb.from('items').select('vendor_id').eq('id', it.id).single()) : null;
+    const k2 = it ? { ...keep, part_number: it.part_number, description: it.description, unit_price: keep.unit_price || Number(it.retail).toFixed(2), unit_cost: keep.unit_cost || (cost ?? ''), vendor: keep.vendor || (state.vendors.find(v => v.id === full?.vendor_id)?.name || ''), item_id: it.id } : { ...keep, item_id: itemId };
+    if (o) { Object.assign(o, { item_id: k2.item_id }); await soDialog(o, { ...pre, keep: k2 }, after); }
+    else await soDialog(null, { ...pre, customer: cust, keep: k2 }, after);
+  });
+  f.onsubmit = async e => {
+    e.preventDefault();
+    if (!cust) { toast('Choose the customer', 'err'); return; }
+    const v = fd(f), qn = num(v.qty);
+    if (!(qn > 0)) { toast('Enter a quantity', 'err'); return; }
+    await busy(e.submitter, async () => {
+      const row = { customer_id: cust.id, unit_id: num(v.unit_id), vendor_id: await vendorIdFor(v.vendor), item_id: itemId, part_number: blank(v.part_number), description: v.description,
+        qty: qn, vendor_ref: blank(v.vendor_ref), unit_cost: num(v.unit_cost), unit_price: num(v.unit_price) === null ? null : r2(num(v.unit_price)), deposit: num(v.deposit), expected_date: blank(v.expected_date), notes: blank(v.notes) };
+      if (o) await q(sb.from('special_orders').update(row).eq('id', o.id)); else await q(sb.from('special_orders').insert(row));
+      closeDialog();
+      ok(o ? 'Special order saved' : `Special order saved. Mark it ordered once you place it with ${v.vendor}.`);
+      after();
+    });
+  };
+  $$('[data-st]', dlg).forEach(b => {
+    b.onclick = guard(async () => {
+      const k = b.dataset.st;
+      const full = { ...o, customers: o.customers || { id: o.customer_id, name: cust.name } };
+      if (k === 'cancel') {
+        if (!await confirmBox('Cancel special order', `Cancel the order for ${o.description}? It stays on record as cancelled.`, 'Cancel order', true)) return;
+        await q(sb.from('special_orders').update({ status: 'cancelled' }).eq('id', o.id));
+        ok('Special order cancelled'); after();
+      } else if (k === 'reopen') {
+        await q(sb.from('special_orders').update({ status: o.ordered_at ? 'ordered' : 'to_order' }).eq('id', o.id));
+        ok('Special order reopened'); closeDialog(); after();
+      } else await soAction(k, [full], after);
+    });
+  });
+}
+
+/* ---------- Purchase orders ---------- */
+function newPODialog() {
+  openDialog('New purchase order', `<form id="npf">${vendorList()}<div class="field"><label for="np1">Vendor</label><input id="np1" name="vendor" list="vendors" required></div>
+    <p class="muted small">You can also build one from the Reorder list, which fills in parts that are running low.</p><button class="primary">Create purchase order</button></form>`);
+  setTimeout(() => $('#np1', dlg)?.focus(), 60);
+  $('#npf', dlg).onsubmit = async e => {
+    e.preventDefault();
+    const v = fd(e.target);
+    await busy(e.submitter, async () => {
+      const po = await q(sb.from('purchase_orders').insert({ vendor_id: await vendorIdFor(v.vendor) }).select('id').single());
+      closeDialog();
+      location.hash = 'po-' + po.id;
+    });
+  };
+}
+async function viewPO(id, token) {
+  const [po, lines] = await Promise.all([
+    q(sb.from('purchase_orders').select('*, vendors(*)').eq('id', id).maybeSingle()),
+    q(sb.from('po_lines').select('*, items(part_number, description, qty_on_hand, bin), special_orders(id, customer_id, customers(name))').eq('po_id', id).order('id')),
+  ]);
+  if (!live(token)) return;
+  if (!po) { main.innerHTML = '<div class="panel"><div class="empty"><b>That purchase order wasn’t found</b><a href="#orders">Back to parts orders</a></div></div>'; return; }
+  const draft = po.status === 'draft', ordered = po.status === 'ordered', openish = draft || ordered;
+  const anyRecv = lines.some(l => Number(l.qty_received) > 0);
+  const total = lines.reduce((a, l) => a + l.qty * (Number(l.unit_cost) || 0), 0);
+  const v = po.vendors;
+  main.innerHTML = `${ph(`Purchase order #${po.id}`, `${esc(v.name)}${v.phone ? `, ${esc(v.phone)}` : ''}${v.email ? `, <a href="mailto:${esc(v.email)}">${esc(v.email)}</a>` : ''}`,
+    `${draft ? `<button class="primary" id="pomark">${icon('check')}Mark ordered</button>` : ''}${ordered ? `<button class="primary" id="porecv">${icon('arrived')}Receive</button>` : ''}<button id="poprint">${icon('print')}Print</button>
+     ${openish && !anyRecv ? `<button class="quiet danger" id="pocancel">${draft ? `${icon('trash')}Delete` : `${icon('ban')}Cancel order`}</button>` : ''}`)}
+    <div class="kv"><div><span>Status</span><b style="font-size:20px">${badge(po.status, PO_ST[po.status])}</b></div><div><span>Lines</span><b>${lines.length}</b></div><div><span>Cost</span><b>${money(total)}</b></div>
+      <div><span>Ordered</span><b>${po.ordered_at ? esc(fmtDate(po.ordered_at.slice(0, 10))) : 'Not yet'}</b></div></div>
+    ${openish ? `<section class="panel"><div class="hd"><h2>Details</h2><span class="saved" id="posv"></span></div><div class="bd"><div class="grid3" id="podet">
+      <div class="field"><label for="pd1">Vendor order number</label><input id="pd1" name="vendor_ref" value="${esc(po.vendor_ref || '')}"></div>
+      <div class="field"><label for="pd2">Expected</label><input id="pd2" type="date" name="expected_date" value="${esc(po.expected_date || '')}"></div>
+      <div class="field"><label for="pd3">Note to vendor</label><input id="pd3" name="notes" value="${esc(po.notes || '')}"></div></div></div></section>` : ''}
+    <section class="panel"><div class="hd"><h2>Parts</h2>${draft ? `<button class="quiet" id="posearch">${icon('search')}Search parts</button><button class="quiet" id="poso">${icon('orders')}Special orders</button><button class="quiet" id="polow">${icon('inventory')}Low stock</button>` : ''}</div>
+      ${draft ? `<div class="bd" style="padding-bottom:14px"><form id="poscan" class="scanbox"><input id="pocode" placeholder="Scan or type a barcode or part number" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Barcode or part number"><button class="primary">Add</button><button type="button" id="pocam" class="icon-only" aria-label="Scan with camera">${icon('camera')}</button></form></div>` : ''}
+      ${lines.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Part number</th><th>Description</th><th>For</th><th class="num">Qty</th><th class="num">Received</th><th class="num">Cost each</th><th class="num">Total</th><th></th></tr></thead><tbody>
+        ${lines.map(l => `<tr><td><b>${esc(l.part_number || '')}</b></td><td>${esc(l.description)}</td><td>${l.special_orders ? `<span class="tag">Special order</span> ${esc(l.special_orders.customers?.name || '')}` : l.items ? `<span class="muted small">Stock${l.items.bin ? `, bin ${esc(l.items.bin)}` : ''}</span>` : ''}</td>
+          <td class="num">${draft && !l.special_order_id ? `<input data-lq="${l.id}" value="${qf(l.qty)}" inputmode="decimal" style="width:72px;text-align:right" aria-label="Quantity">` : qf(l.qty)}</td>
+          <td class="num ${Number(l.qty_received) >= Number(l.qty) ? '' : Number(l.qty_received) > 0 ? 'low' : ''}">${qf(l.qty_received)}</td>
+          <td class="num">${draft ? `<input data-lc="${l.id}" value="${l.unit_cost === null ? '' : Number(l.unit_cost).toFixed(2)}" inputmode="decimal" style="width:92px;text-align:right" aria-label="Cost each">` : l.unit_cost === null ? '' : money(l.unit_cost)}</td>
+          <td class="num">${money(l.qty * (Number(l.unit_cost) || 0))}</td><td class="num">${draft ? `<button class="quiet danger icon-only" data-lr="${l.id}" aria-label="Remove">${icon('trash')}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
+        <div class="totals"><span>Cost <b>${money(total)}</b></span></div>` : `<p class="empty">${draft ? 'No parts yet. Scan a part, search, or pull in special orders and low-stock parts for this vendor.' : 'No parts on this order.'}</p>`}</section>`;
+  const again = () => route();
+  const det = $('#podet');
+  if (det) $$('[name]', det).forEach(el => { el.onchange = guard(async () => { await q(sb.from('purchase_orders').update({ [el.name]: blank(el.value) }).eq('id', id)); const s = $('#posv'); s.textContent = 'Saved'; setTimeout(() => { s.textContent = ''; }, 1800); }); });
+  $('#poprint').onclick = () => printPO(po, lines);
+  const pc = $('#pocancel');
+  if (pc) pc.onclick = guard(async () => {
+    if (draft) {
+      if (!await confirmBox('Delete purchase order', `Delete draft purchase order #${id}?`, 'Delete', true)) return;
+      await q(sb.from('purchase_orders').delete().eq('id', id)); ok('Purchase order deleted'); location.hash = 'orders'; return;
+    }
+    if (!await confirmBox('Cancel purchase order', `Cancel purchase order #${id} with ${v.name}? Special orders on it stay marked ordered.`, 'Cancel order', true)) return;
+    await q(sb.from('purchase_orders').update({ status: 'cancelled' }).eq('id', id)); ok('Purchase order cancelled'); again();
+  });
+  const pm = $('#pomark');
+  if (pm) pm.onclick = () => {
+    if (!lines.length) { toast('Add parts first', 'err'); return; }
+    openDialog(`Mark #${id} ordered`, `<form id="pmf"><p>Once you’ve sent the order to ${esc(v.name)}, mark it ordered. Special orders on it are marked ordered too.</p>
+      <div class="grid2"><div class="field"><label for="pm1">Vendor order or confirmation number</label><input id="pm1" name="ref" value="${esc(po.vendor_ref || '')}"></div><div class="field"><label for="pm2">Expected</label><input id="pm2" type="date" name="exp" value="${esc(po.expected_date || '')}"></div></div>
+      <button class="primary">Mark ordered</button></form>`);
+    $('#pmf', dlg).onsubmit = async e => {
+      e.preventDefault();
+      const f = fd(e.target);
+      await busy(e.submitter, async () => {
+        if (blank(f.exp)) await q(sb.from('purchase_orders').update({ expected_date: f.exp }).eq('id', id));
+        await q(sb.rpc('po_mark_ordered', { p_id: id, p_vendor_ref: blank(f.ref) }));
+        if (blank(f.exp)) await q(sb.from('special_orders').update({ expected_date: f.exp }).in('id', lines.filter(l => l.special_order_id).map(l => l.special_order_id)).is('expected_date', null));
+        closeDialog(); ok(`Purchase order #${id} marked ordered`); again();
+      });
+    };
+  };
+  const pr = $('#porecv');
+  if (pr) pr.onclick = () => receivePODialog(po, lines, again);
+  if (!draft) return;
+  const addItem = async item => {
+    const ex = lines.find(l => l.item_id === item.id && !l.special_order_id);
+    if (ex) await q(sb.from('po_lines').update({ qty: Number(ex.qty) + 1 }).eq('id', ex.id));
+    else {
+      const cost = (await q(sb.from('item_costs').select('cost').eq('item_id', item.id).maybeSingle()))?.cost ?? null;
+      await q(sb.from('po_lines').insert({ po_id: id, item_id: item.id, part_number: item.part_number, description: item.description, qty: 1, unit_cost: cost }));
+    }
+    ok(`Added ${item.part_number}`);
+    again();
+  };
+  const addCode = async code => {
+    if (!code) return;
+    const items = await q(sb.rpc('find_item', { p_code: code }));
+    if (items.length === 1) return addItem(items[0]);
+    if (items.length > 1) { const it = await chooseItem(items); if (it) await addItem(it); return; }
+    toast(`Nothing in inventory matches ${code}`, 'err');
+  };
+  $('#poscan').onsubmit = e => { e.preventDefault(); const c = $('#pocode').value.trim(); $('#pocode').value = ''; addCode(c).catch(fail); };
+  $('#pocam').onclick = async () => addCode(await cameraScan()).catch(fail);
+  state.scanHandler = code => addCode(code).catch(fail);
+  $('#posearch').onclick = guard(async () => { const it = await pickItem('Add a part'); if (it) await addItem(it); });
+  $$('[data-lq]').forEach(inp => { inp.onchange = guard(async () => { const n = num(inp.value); if (!(n > 0)) { again(); return; } await q(sb.from('po_lines').update({ qty: n }).eq('id', Number(inp.dataset.lq))); again(); }); });
+  $$('[data-lc]').forEach(inp => { inp.onchange = guard(async () => { await q(sb.from('po_lines').update({ unit_cost: num(inp.value) }).eq('id', Number(inp.dataset.lc))); again(); }); });
+  $$('[data-lr]').forEach(b => { b.onclick = guard(async () => { await q(sb.from('po_lines').delete().eq('id', Number(b.dataset.lr))); again(); }); });
+  const pickRows = (title, rows, label, onAdd) => {
+    openDialog(title, rows.length ? `<form id="prf">${rows.map((r, i) => `<label class="radio"><input type="checkbox" name="r" value="${i}" checked><span>${label(r)}</span></label>`).join('')}<button class="primary" style="margin-top:6px">Add to purchase order</button></form>` : '<p class="empty">Nothing to add for this vendor.</p>', { wide: true });
+    const f = $('#prf', dlg);
+    if (f) f.onsubmit = async e => {
+      e.preventDefault();
+      const pick = $$('[name=r]', f).filter(c => c.checked).map(c => rows[+c.value]);
+      if (!pick.length) { closeDialog(); return; }
+      await busy(e.submitter, async () => { await onAdd(pick); closeDialog(); ok(`${pick.length} added`); again(); });
+    };
+  };
+  $('#poso').onclick = guard(async () => {
+    const [sos, onPo] = await Promise.all([q(sb.from('special_orders').select(SO_SEL).eq('status', 'to_order').eq('vendor_id', po.vendor_id).order('id')), openPoLines()]);
+    const busySo = new Set(onPo.map(l => l.special_order_id));
+    pickRows(`Special orders from ${v.name}`, sos.filter(o => !busySo.has(o.id)), o => `<b>${esc(o.part_number || '')} ${esc(o.description)}</b><br><span class="muted small">${qf(o.qty)} for ${esc(o.customers?.name || '')}</span>`,
+      pick => q(sb.from('po_lines').insert(pick.map(o => ({ po_id: id, special_order_id: o.id, item_id: o.item_id, part_number: o.part_number, description: o.description, qty: o.qty, unit_cost: o.unit_cost })))));
+  });
+  $('#polow').onclick = guard(async () => {
+    const all = await q(sb.rpc('reorder_list'));
+    const rows = all.filter(i => i.vendor_id === po.vendor_id && !lines.some(l => l.item_id === i.item_id && !l.special_order_id));
+    const sugg = i => Math.max(1, Math.ceil((Number(i.max_qty) > 0 ? Number(i.max_qty) : Number(i.reorder_point) * 2) - Number(i.qty_on_hand) - Number(i.on_order)));
+    pickRows(`Low stock from ${v.name}`, rows, i => `<b>${esc(i.part_number)}</b> ${esc(i.description)}<br><span class="muted small">${qf(i.qty_on_hand)} on hand, order ${qf(sugg(i))}</span>`,
+      pick => q(sb.from('po_lines').insert(pick.map(i => ({ po_id: id, item_id: i.item_id, part_number: i.part_number, description: i.description, qty: sugg(i), unit_cost: i.cost })))));
+  });
+}
+function receivePODialog(po, lines, after) {
+  const open = lines.filter(l => Number(l.qty_received) < Number(l.qty));
+  openDialog(`Receive purchase order #${po.id}`, `<form id="rpf"><p class="muted">Enter what came in. Stock parts go on the shelf count. Special orders are marked arrived.</p>
+    <table class="stack"><thead><tr><th>Part</th><th class="num">Still due</th><th class="num">Received now</th></tr></thead><tbody>
+    ${open.map(l => `<tr><td><b>${esc(l.part_number || '')}</b> ${esc(l.description)}${l.special_orders ? `<div class="muted small">Special order for ${esc(l.special_orders.customers?.name || '')}</div>` : ''}</td><td class="num">${qf(l.qty - l.qty_received)}</td>
+      <td class="num"><input data-rq="${l.id}" value="${qf(l.qty - l.qty_received)}" inputmode="decimal" style="width:84px;text-align:right" aria-label="Received now" ${l.special_order_id ? 'readonly' : ''}></td></tr>`).join('')}</tbody></table>
+    <div class="row" style="margin-top:14px"><button class="primary">${icon('arrived')}Receive</button><button type="button" class="quiet" id="rpzero">Set all to 0</button></div></form>`, { wide: true });
+  $('#rpzero', dlg).onclick = () => $$('[data-rq]', dlg).forEach(i => { if (!i.readOnly) i.value = '0'; });
+  $('#rpf', dlg).onsubmit = async e => {
+    e.preventDefault();
+    const pay = $$('[data-rq]', dlg).map(i => ({ id: Number(i.dataset.rq), qty: num(i.value) || 0 })).filter(x => x.qty > 0);
+    if (!pay.length) { toast('Nothing to receive', 'err'); return; }
+    await busy(e.submitter, async () => {
+      await q(sb.rpc('po_receive', { p_lines: pay }));
+      closeDialog();
+      const so = lines.filter(l => l.special_order_id && pay.some(p => p.id === l.id));
+      ok('Received');
+      if (so.length && await confirmBox('Special orders arrived', `${so.length} special-order part${so.length === 1 ? '' : 's'} came in. Move ${so.length === 1 ? 'it' : 'them'} onto work orders and set up appointments now?`, 'Show arrived parts')) {
+        store.set('ordersTab', 'special');
+        store.set('soFilter', { f: 'arrived', vendor: '', q: '' });
+        location.hash = 'orders';
+        return;
+      }
+      after();
+    });
+  };
+}
+function printPO(po, lines) {
+  const v = po.vendors, total = lines.reduce((a, l) => a + l.qty * (Number(l.unit_cost) || 0), 0);
+  printHtml(`<div class="hdr"><div><img src="brand/logo.png" alt=""><p style="margin:8px 0 0">${shopBlock()}</p></div><div style="text-align:right"><h1>Purchase order #${po.id}</h1>${esc(fmtDate((po.ordered_at || po.created_at).slice(0, 10)))}${po.vendor_ref ? `<br>Vendor ref ${esc(po.vendor_ref)}` : ''}${po.expected_date ? `<br>Needed by ${esc(fmtDate(po.expected_date))}` : ''}</div></div>
+    <div class="two"><div><h3>Vendor</h3><b>${esc(v.name)}</b>${v.phone ? `<br>${esc(v.phone)}` : ''}${v.email ? `<br>${esc(v.email)}` : ''}</div><div><h3>Ship to</h3>${shopBlock()}</div></div>
+    <table><thead><tr><th>Part number</th><th>Description</th><th class="r">Qty</th><th class="r">Cost each</th><th class="r">Total</th></tr></thead><tbody>
+      ${lines.map(l => `<tr><td>${esc(l.part_number || '')}</td><td>${esc(l.description)}</td><td class="r">${qf(l.qty)}</td><td class="r">${l.unit_cost === null ? '' : money(l.unit_cost)}</td><td class="r">${money(l.qty * (Number(l.unit_cost) || 0))}</td></tr>`).join('')}</tbody></table>
+    <div class="tot"><div class="big"><span>Total</span><span>${money(total)}</span></div></div>${po.notes ? `<div class="note">${esc(po.notes)}</div>` : ''}`);
+}
+
+/* ---------- Reports ---------- */
+const monthStart = s => s.slice(0, 7) + '-01';
+const monthEnd = s => { const d = pdate(monthStart(s)); d.setMonth(d.getMonth() + 1); d.setDate(0); return ymd(d); };
+const addMonths = (s, n) => { const d = pdate(monthStart(s)); d.setMonth(d.getMonth() + n); return ymd(d); };
+const fmtMonth = (s, long = false) => pdate(s).toLocaleDateString('en-US', long ? { month: 'long', year: 'numeric' } : { month: 'short', year: '2-digit' });
+function niceScale(max) {
+  if (!(max > 0)) return { top: 1, step: 1 };
+  const raw = max / 4, mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s * 4 >= max) || mag * 10;
+  return { top: step * 4, step };
+}
+const axisMoney = (v, top) => top >= 10000 ? `$${qf(v / 1000)}K` : `$${Math.round(v).toLocaleString('en-US')}`;
+function salesChart(months) {
+  const vals = months.map(m => m.sales), max = Math.max(...vals), { top, step } = niceScale(max);
+  const peak = vals.indexOf(max), last = months.length - 1;
+  return `<div class="chart" role="img" aria-label="Sales by month, before tax. Highest ${esc(fmtMonth(months[peak].month, true))} at ${money(max)}.">
+    <div class="plot">${[1, 2, 3, 4].map(i => `<div class="grid" style="bottom:${i * 25}%"><span>${axisMoney(step * i, top)}</span></div>`).join('')}<div class="grid" style="bottom:0;border:0"><span>$0</span></div>
+      ${months.map((m, i) => `<div class="col" tabindex="0" data-m="${i}" aria-label="${esc(fmtMonth(m.month, true))}: ${money(m.sales)}">${(i === peak || i === last) && m.sales > 0 ? `<em>${axisMoney(m.sales, top)}</em>` : ''}<i style="height:${(m.sales / top) * 100}%"></i></div>`).join('')}</div>
+    <div class="xl">${months.map(m => `<span>${esc(fmtMonth(m.month))}</span>`).join('')}</div></div>`;
+}
+function bindChartTips(root, months) {
+  const chart = $('.chart', root);
+  if (!chart) return;
+  const tip = document.createElement('div');
+  tip.className = 'tip';
+  tip.hidden = true;
+  chart.append(tip);
+  const show = el => {
+    const m = months[+el.dataset.m];
+    tip.innerHTML = `<b>${esc(fmtMonth(m.month, true))}</b><br>Sales ${money(m.sales)}<br>Parts ${money(m.parts)}, labor ${money(m.labor)}<br>${m.invoices} invoice${m.invoices === 1 ? '' : 's'}`;
+    tip.hidden = false;
+    const cr = chart.getBoundingClientRect(), er = el.getBoundingClientRect();
+    const x = er.left - cr.left + er.width / 2;
+    tip.style.left = `${Math.max(4, Math.min(x - tip.offsetWidth / 2, cr.width - tip.offsetWidth - 4))}px`;
+    const ir = el.querySelector('i').getBoundingClientRect();
+    tip.style.top = `${Math.max(0, ir.top - cr.top - tip.offsetHeight - 8)}px`;
+  };
+  $$('.col', chart).forEach(el => {
+    el.onmouseenter = el.onfocus = el.onclick = () => show(el);
+    el.onmouseleave = el.onblur = () => { tip.hidden = true; };
+  });
+}
+async function viewReports(_, token) {
+  const t = todayStr(), y = Number(t.slice(0, 4));
+  const R = {
+    month: [monthStart(t), t, 'This month'], last: [addMonths(t, -1), monthEnd(addMonths(t, -1)), 'Last month'],
+    year: [`${y}-01-01`, t, 'This year'], lastyear: [`${y - 1}-01-01`, `${y - 1}-12-31`, 'Last year'],
+    twelve: [addMonths(t, -11), t, 'Last 12 months'], custom: [store.get('repFrom', monthStart(t)), store.get('repTo', t), 'Pick dates'],
+  };
+  let rk = store.get('repRange', 'twelve');
+  if (!R[rk]) rk = 'twelve';
+  const [from, to] = R[rk];
+  const [sales, pays, parts, techs, owed] = await Promise.all([
+    q(sb.rpc('report_sales', { p_from: from, p_to: to })),
+    q(sb.rpc('report_payments', { p_from: from, p_to: to })),
+    q(sb.rpc('report_parts', { p_from: from, p_to: to })),
+    q(sb.rpc('report_techs', { p_from: from, p_to: to })),
+    q(sb.from('invoices').select('balance').eq('status', 'open').limit(5000)),
+  ]);
+  if (!live(token)) return;
+  const months = [];
+  for (let m = monthStart(from); m <= to; m = addMonths(m, 1)) {
+    const r = sales.find(x => x.month.slice(0, 7) === m.slice(0, 7));
+    months.push({ month: m, invoices: r ? Number(r.invoices) : 0, parts: r ? Number(r.parts) : 0, labor: r ? Number(r.labor) : 0, tax: r ? Number(r.tax) : 0, total: r ? Number(r.total) : 0, sales: r ? Number(r.parts) + Number(r.labor) : 0 });
+    if (months.length > 60) break;
+  }
+  const S = months.reduce((a, m) => ({ parts: a.parts + m.parts, labor: a.labor + m.labor, tax: a.tax + m.tax, invoices: a.invoices + m.invoices }), { parts: 0, labor: 0, tax: 0, invoices: 0 });
+  const pRev = parts.reduce((a, p) => a + Number(p.revenue), 0), pCost = parts.reduce((a, p) => a + Number(p.cost), 0), missing = parts.reduce((a, p) => a + Number(p.missing_cost), 0);
+  const byMethod = { cash: 0, check: 0, card: 0, other: 0 };
+  for (const p of pays) byMethod[p.method] = (byMethod[p.method] || 0) + Number(p.amount);
+  const received = Object.values(byMethod).reduce((a, b) => a + b, 0);
+  const owedNow = owed.reduce((a, i) => a + Number(i.balance), 0);
+  const techRows = techs.map(r => ({ ...r, name: personName(r.employee_id) || 'Former employee', shift: Number(r.shift_hours), job: Number(r.job_hours), billed: Number(r.billed_hours) })).sort((a, b) => a.name.localeCompare(b.name));
+  const rangeText = `${fmtDay(from, { month: 'short', day: 'numeric', year: 'numeric' })} to ${fmtDay(to, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+  main.innerHTML = `${ph('Reports', rangeText)}
+    <div class="row" style="margin:0 0 16px"><span class="seg" id="rrs">${Object.entries(R).map(([k, v]) => `<button data-r="${k}" class="${k === rk ? 'on' : ''}">${v[2]}</button>`).join('')}</span>
+      ${rk === 'custom' ? `<input type="date" id="rfrom" value="${from}" style="width:auto" aria-label="From"><input type="date" id="rto" value="${to}" style="width:auto" aria-label="To">` : ''}</div>
+    <div class="kv"><div><span>Sales before tax</span><b>${money(S.parts + S.labor)}</b></div><div><span>Parts profit</span><b>${money(pRev - pCost)}</b></div>
+      <div><span>Sales tax collected</span><b>${money(S.tax)}</b></div><div><span>Money taken in</span><b>${money(received)}</b></div>
+      <div><span>Owed to the shop now</span><b><a href="#invoices" id="rowed" style="color:inherit">${money(owedNow)}</a></b></div></div>
+    <section class="panel"><div class="hd"><h2>Sales by month</h2><span class="muted small">Before tax, from invoices. Voided invoices don’t count.</span><button class="quiet" data-csv="sales">${icon('download')}CSV</button></div>
+      ${S.invoices ? (months.length > 1 ? salesChart(months) : '') : `<div class="empty">${icon('reports')}<b>No invoices in these dates</b>Sales show up here once you invoice work orders.</div>`}
+      ${S.invoices ? `<div class="scroll"><table class="stack"><thead><tr><th>Month</th><th class="num">Invoices</th><th class="num">Parts</th><th class="num">Labor</th><th class="num">Sales tax</th><th class="num">Total</th></tr></thead><tbody>
+        ${months.map(m => `<tr><td>${esc(fmtMonth(m.month, true))}</td><td class="num">${m.invoices}</td><td class="num">${money(m.parts)}</td><td class="num">${money(m.labor)}</td><td class="num">${money(m.tax)}</td><td class="num"><b>${money(m.total)}</b></td></tr>`).join('')}
+        <tr class="sumrow"><td><b>Total</b></td><td class="num"><b>${S.invoices}</b></td><td class="num"><b>${money(S.parts)}</b></td><td class="num"><b>${money(S.labor)}</b></td><td class="num"><b>${money(S.tax)}</b></td><td class="num"><b>${money(S.parts + S.labor + S.tax)}</b></td></tr></tbody></table></div>` : ''}</section>
+    <div class="rcols">
+      <section class="panel"><div class="hd"><h2>Money taken in</h2><span class="muted small">By payment date</span></div>
+        <table class="stack"><thead><tr><th>How they paid</th><th class="num">Amount</th></tr></thead><tbody>${Object.entries(PAY).map(([k, v]) => `<tr><td>${v}</td><td class="num">${money(byMethod[k] || 0)}</td></tr>`).join('')}
+        <tr class="sumrow"><td><b>Total</b></td><td class="num"><b>${money(received)}</b></td></tr></tbody></table></section>
+      <section class="panel"><div class="hd"><h2>Tech hours</h2><button class="quiet" data-csv="techs">${icon('download')}CSV</button></div>
+        ${techRows.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Tech</th><th class="num">Clocked in</th><th class="num">On jobs</th><th class="num">Billed</th><th class="num">Efficiency</th></tr></thead><tbody>
+          ${techRows.map(r => `<tr><td><b>${esc(r.name)}</b></td><td class="num">${h2(r.shift)}</td><td class="num">${h2(r.job)}</td><td class="num">${h2(r.billed)}</td><td class="num">${r.job ? pct(r.billed / r.job * 100) : ''}</td></tr>`).join('')}</tbody></table></div>
+          <div class="ft">Efficiency is billed hours divided by job clock hours. Over 100% means the jobs paid more hours than they took.</div>` : '<p class="empty">No clock time or billed labor in these dates.</p>'}</section></div>
+    <section class="panel"><div class="hd"><h2>Parts profit</h2><span class="muted small">${parts.length} part${parts.length === 1 ? '' : 's'} sold</span><button class="quiet" data-csv="parts">${icon('download')}CSV</button></div>
+      ${missing ? `<div class="notice" style="margin:12px 16px 0">${missing} sold line${missing === 1 ? ' has' : 's have'} no cost on file, so profit reads high for those parts. Add costs on each part’s Cost and retail tab.</div>` : ''}
+      ${parts.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Part</th><th class="num">Qty sold</th><th class="num">Sales</th><th class="num">Cost</th><th class="num">Profit</th><th class="num">Margin</th></tr></thead><tbody>
+        ${parts.slice(0, 150).map(p => { const pr = Number(p.revenue) - Number(p.cost); return `<tr><td><b>${esc(p.part_number || 'Non-stock')}</b> <span class="muted">${esc(p.description || '')}</span>${Number(p.missing_cost) ? ' <span class="tag warn-tag">No cost</span>' : ''}</td><td class="num">${qf(p.qty)}</td><td class="num">${money(p.revenue)}</td><td class="num">${money(p.cost)}</td><td class="num ${pr < 0 ? 'neg' : ''}">${money(pr)}</td><td class="num">${Number(p.revenue) ? pct(pr / Number(p.revenue) * 100) : ''}</td></tr>`; }).join('')}
+        <tr class="sumrow"><td><b>All parts</b></td><td></td><td class="num"><b>${money(pRev)}</b></td><td class="num"><b>${money(pCost)}</b></td><td class="num"><b>${money(pRev - pCost)}</b></td><td class="num"><b>${pRev ? pct((pRev - pCost) / pRev * 100) : ''}</b></td></tr></tbody></table></div>
+        ${parts.length > 150 ? '<div class="ft">Showing the top 150 by sales. The CSV has every part.</div>' : ''}` : '<p class="empty">No parts sold in these dates.</p>'}</section>`;
+  if (S.invoices && months.length > 1) bindChartTips(main, months);
+  $$('#rrs button').forEach(b => { b.onclick = () => { store.set('repRange', b.dataset.r); route(); }; });
+  const rf = $('#rfrom'), rt = $('#rto');
+  if (rf) rf.onchange = rt.onchange = () => { if (rf.value && rt.value && rf.value <= rt.value) { store.set('repFrom', rf.value); store.set('repTo', rt.value); route(); } };
+  $('#rowed').onclick = () => store.set('invTab', 'aging');
+  const CSV = {
+    sales: () => [['Month', 'Invoices', 'Parts', 'Labor', 'Sales tax', 'Total'], ...months.map(m => [m.month.slice(0, 7), m.invoices, h2(m.parts), h2(m.labor), h2(m.tax), h2(m.total)])],
+    techs: () => [['Tech', 'Clocked in hours', 'Job clock hours', 'Billed hours'], ...techRows.map(r => [r.name, h2(r.shift), h2(r.job), h2(r.billed)])],
+    parts: () => [['Part number', 'Description', 'Qty sold', 'Sales', 'Cost', 'Profit', 'Lines missing cost'], ...parts.map(p => [p.part_number, p.description, p.qty, h2(p.revenue), h2(p.cost), h2(Number(p.revenue) - Number(p.cost)), p.missing_cost])],
+  };
+  $$('[data-csv]').forEach(b => { b.onclick = () => download(`${b.dataset.csv === 'sales' ? 'Sales by month' : b.dataset.csv === 'techs' ? 'Tech hours' : 'Parts profit'} ${from} to ${to}.csv`, '﻿' + CSV[b.dataset.csv]().map(r => r.map(csvCell).join(',')).join('\r\n')); });
+}
+
+/* ---------- Download everything (zip of CSV files) ---------- */
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC_T[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function makeZip(files) {
+  const enc = new TextEncoder(), parts = [], central = [];
+  const d = new Date(), dosDate = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate(), dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  let off = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name), data = enc.encode(f.text), crc = crc32(data);
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true); h.setUint16(10, dosTime, true); h.setUint16(12, dosDate, true);
+    h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, name.length, true); h.setUint16(28, 0, true);
+    parts.push(h.buffer, name, data);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 0, true); c.setUint16(12, dosTime, true); c.setUint16(14, dosDate, true);
+    c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true); c.setUint16(28, name.length, true); c.setUint32(42, off, true);
+    central.push(c.buffer, name);
+    off += 30 + name.length + data.length;
+  }
+  const size = central.reduce((a, b) => a + b.byteLength, 0);
+  const e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, size, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...central, e.buffer], { type: 'application/zip' });
+}
+function downloadBlob(name, blob) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+}
+const EXPORT = [['customers', 'id'], ['units', 'id'], ['vendors', 'id'], ['items', 'id'], ['item_costs', 'item_id'], ['item_barcodes', 'barcode'], ['inventory_txns', 'id'],
+  ['work_orders', 'id'], ['wo_parts', 'id'], ['wo_labor', 'id'], ['wo_photos', 'id'], ['invoices', 'id'], ['invoice_lines', 'id'], ['payments', 'id'],
+  ['special_orders', 'id'], ['purchase_orders', 'id'], ['po_lines', 'id'], ['time_punches', 'id'], ['job_time', 'id'], ['schedule_events', 'id'], ['profiles', 'id'], ['shop_settings', 'id']];
+function toCsv(rows) {
+  if (!rows.length) return '';
+  const keys = [...new Set(rows.flatMap(r => Object.keys(r)))];
+  const cell = v => csvCell(v !== null && typeof v === 'object' ? JSON.stringify(v) : v);
+  return '﻿' + [keys.join(','), ...rows.map(r => keys.map(k => cell(r[k])).join(','))].join('\r\n');
+}
+async function exportAll(msg) {
+  const files = [];
+  let total = 0;
+  for (const [table, key] of EXPORT) {
+    if (msg) msg.textContent = `Reading ${table.replace(/_/g, ' ')}…`;
+    const rows = [];
+    for (let from = 0; ; from += 1000) {
+      const page = await q(sb.from(table).select('*').order(key).range(from, from + 999));
+      rows.push(...page);
+      if (page.length < 1000) break;
+    }
+    total += rows.length;
+    files.push({ name: `${table}.csv`, text: toCsv(rows) });
+  }
+  files.push({ name: 'README.txt', text: `${state.settings.shop_name} data, downloaded ${new Date().toLocaleString('en-US')}.\r\nEach file is one table and opens in Excel. Rows link to each other by their id columns, for example work_orders.customer_id matches customers.id.\r\nPhotos stay in the app; wo_photos lists them.\r\n` });
+  downloadBlob(`${state.settings.shop_name} data ${todayStr()}.zip`, makeZip(files));
+  if (msg) msg.textContent = `${qf(total)} rows in ${files.length - 1} files.`;
+  ok('Download ready');
+}
+
+const ROUTES = { home: viewHome, time: viewTime, schedule: viewSchedule, scan: viewScan, inventory: viewInventory, item: viewItem, 'new-item': viewNewItem, workorders: viewWorkOrders, wo: viewWO, 'new-wo': viewNewWO, customers: viewCustomers, customer: viewCustomer, employees: viewEmployees, import: viewImport, account: viewAccount,
+  'new-est': (id, token) => viewNewWO(id, token, 'estimate'), invoices: viewInvoices, invoice: viewInvoice, orders: viewOrders, po: viewPO, reports: viewReports };
 
 /* ---------- start ---------- */
 sb.auth.onAuthStateChange(event => { if (event === 'SIGNED_OUT' && state.me) showLogin(); });

@@ -64,9 +64,25 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
   - Press / to jump to search.
   - The dashboard and board show who is on which job.
 
-## Coming next
+## Phase 4: billing, parts orders, reports
 
-1. Invoices, payments (cash, check, card, account terms) and sales tax
+- **Invoices** (admin and office):
+  - Create an invoice from a finished work order. Lines, costs and sales tax are copied onto the invoice, and the work order locks.
+  - Record cash, check, card and other payments. Cash over the balance shows the change due. Card payments are recorded here, not charged.
+  - Void an invoice with a reason (only when it has no payments). The work order reopens.
+  - Unpaid, paid, void and "Who owes" (aging by days past due), with print and CSV.
+  - Printable invoices and customer statements. Customer pages show balance and invoices.
+  - Counter sales: pick a customer, scan parts, invoice.
+- **Estimates:** parts on an estimate stay in stock. "Approved" turns it into a work order and takes the parts out of stock; "Declined" keeps it on file.
+- **Photos on work orders:** taken on an iPad or phone, shrunk before upload, stored privately.
+- **Parts orders:**
+  - Special orders: parts ordered for a customer, with the vendor, vendor order number and expected date. Mark ordered, mark arrived, then move them onto a new work order and drop-off appointment, or onto an open one. Moved orders show crossed off with the work order number. A work order shows parts that have arrived for its customer.
+  - Purchase orders to vendors: add parts by scan or search, pull in special orders and low-stock parts, mark ordered, receive (stock goes up, special orders are marked arrived), print.
+  - Reorder list by vendor, filling each part back to "Stock up to" (or twice the reorder point).
+- **Reports:** sales by month, sales tax collected, money taken in by payment type, parts profit, tech efficiency. CSV downloads.
+- **Settings:** sales tax rate, labor taxed by default, shop address and phone on printouts, invoice note, time zone, next invoice, work order and purchase order numbers.
+- **Download everything:** every table as CSV files in one zip (admin, under Account).
+- **Look:** sharper corners, firmer buttons with a pressed state, consistent borders.
 
 ## How it's built
 
