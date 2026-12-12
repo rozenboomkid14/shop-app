@@ -111,6 +111,17 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
 - **Type:** Big Shoulders for headings and big numbers, IBM Plex Sans for everything else (both hosted with the app). Square corners, flat buttons, navy heading bars on panels.
 - **Dashboard:** the date and scan box sit in a navy block beside the trucks photo. Office to-do reads like a ledger and only shows for admin and office; the database also refuses money data (invoices, payments, bills, parts orders, money reports) to techs.
 
+### Phase 8: the Vault
+The shop's own know-how in one place, on every iPad.
+
+- **Four kinds of entries:** part numbers (with cross-references from other brands), diagrams, fixes (symptom, cause, fix and fault codes) and how-tos. Each can say which trucks it fits (years, make, model, engine) and which system it's for, and can have photos and PDFs.
+- **Adding:** anyone can add or edit. Take a photo of a binder page, add photos from the camera roll, upload PDFs, or type (or dictate with the iPad keyboard microphone).
+- **Verified or not:** only the vault checker (Caleb, `profiles.vault_verifier`) can mark an entry verified. When anyone else changes a verified entry, or its part numbers, fits or files, it goes back to Not checked yet. Anyone can flag an entry as wrong with a reason; it stays flagged until the checker verifies it or clears the flag. Check entries lists everything waiting, flagged first.
+- **History:** every change is logged with who made it, and an edit keeps what the entry said before.
+- **Search:** exact part numbers first (dashes and spaces don't matter), then partial part numbers, then words, fault codes and trucks. Filter by kind, system and verified.
+- **Photos:** kept up to 3200 pixels so the fine print on wiring diagrams stays readable. Pinch, double-tap or use the buttons to zoom.
+- Files live in the private `vault` storage bucket. The vault tables are in the weekly backup and in Download everything; the photos and PDFs themselves are not.
+
 ## How it's built
 
 If you're picking this up in a new chat with Claude, start with `CLAUDE.md`: where everything lives, the permission rules, how to test (`tests/`) and how to put a fix live.
