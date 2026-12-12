@@ -101,6 +101,7 @@ function friendly(err) {
   if (/items_part_number_key/i.test(m)) return 'A part with that part number already exists.';
   if (/item_barcodes_pkey/i.test(m)) return 'That barcode is already linked to a part.';
   if (/vendors_name_key/i.test(m)) return 'That vendor already exists.';
+  if (/vendor_bills_one_number/i.test(m)) return 'That invoice number is already entered for this vendor.';
   if (/row-level security|permission denied/i.test(m)) return 'Your login doesn’t have permission to do that.';
   if (/Failed to fetch|NetworkError|Load failed|FunctionsFetchError/i.test(m)) return 'Can’t reach the server. Check the internet connection.';
   if (/banned/i.test(m)) return 'This login is turned off. Ask the shop admin.';
@@ -399,7 +400,7 @@ async function vendorIdFor(name) {
   if (!n) return null;
   const hit = state.vendors.find(v => v.name.toLowerCase() === n.toLowerCase());
   if (hit) return hit.id;
-  const v = await q(sb.from('vendors').insert({ name: n }).select('id, name').single());
+  const v = await q(sb.from('vendors').insert({ name: n }).select('id, name, terms').single());
   state.vendors.push(v);
   state.vendors.sort((a, b) => a.name.localeCompare(b.name));
   return v.id;
@@ -551,7 +552,7 @@ async function enter(session) {
 async function loadLookups() {
   const [people, vendors, settings] = await Promise.all([
     q(sb.from('profiles').select('id, full_name, username, role, active, on_schedule').order('full_name')),
-    q(sb.from('vendors').select('id, name').order('name')),
+    q(sb.from('vendors').select('id, name, terms').order('name')),
     q(sb.from('shop_settings').select('*').maybeSingle()),
   ]);
   state.people = people;
@@ -560,7 +561,7 @@ async function loadLookups() {
 }
 const NAV = () => [
   ['home', 'Dashboard', 'dashboard'], ['schedule', 'Schedule', 'schedule'], ['workorders', 'Work orders', 'workorders'],
-  ...(isStaff() ? [['invoices', 'Invoices', 'invoices'], ['orders', 'Parts orders', 'orders']] : []),
+  ...(isStaff() ? [['invoices', 'Invoices', 'invoices'], ['bills', 'Bills', 'bills'], ['orders', 'Parts orders', 'orders']] : []),
   ['time', 'Time clock', 'clock'], ['inventory', 'Inventory', 'inventory'], ['scan', 'Scan', 'scan'], ['customers', 'Customers', 'customers'],
   null,
   ...(isStaff() ? [['reports', 'Reports', 'reports']] : []),
@@ -584,7 +585,7 @@ function renderShell() {
 /* ---------- router ---------- */
 let routeToken = 0;
 const navGroup = n => ({ item: 'inventory', 'new-item': 'inventory', wo: 'workorders', 'new-wo': 'workorders', 'new-est': 'workorders', customer: 'customers', invoice: 'invoices', po: 'orders' }[n] || n);
-const STAFF_ONLY = ['import', 'new-item', 'invoices', 'invoice', 'orders', 'po', 'reports'];
+const STAFF_ONLY = ['import', 'new-item', 'invoices', 'invoice', 'bills', 'orders', 'po', 'reports'];
 const live = t => t === routeToken;
 function dropChannel() { if (state.channel) { sb.removeChannel(state.channel); state.channel = null; } }
 async function route() {
@@ -656,6 +657,7 @@ async function viewHome(_, token) {
     office.owed > 0.004 && ['unpaid', '#invoices', `<b>${money(office.owed)}</b> is owed to the shop`],
     office.arrived && ['arrived', '#orders', `<b>${office.arrived}</b> special-order ${office.arrived === 1 ? 'part has' : 'parts have'} arrived`],
     office.toOrder && ['waiting', '#orders', `<b>${office.toOrder}</b> special-order ${office.toOrder === 1 ? 'part needs' : 'parts need'} ordering`],
+    office.billsDue > 0.004 && ['bills', '#bills', `<b>${money(office.billsDue)}</b> in vendor bills is due this week`],
   ].filter(Boolean) : null;
   main.innerHTML = `<section class="dash-top"><img src="brand/trucks-band.jpg" alt="Vanderbeek service trucks lined up outside the shop" width="1800" height="839"><div class="in">
       <div class="when"><h1>${esc(fmtDay(t, { weekday: 'long', month: 'long', day: 'numeric' }))}</h1>
@@ -685,6 +687,7 @@ async function viewHome(_, token) {
       const g = a.dataset.go;
       if (g === 'ready') store.set('woFilter', { tab: 'complete', status: '', q: '', mine: false });
       if (g === 'unpaid') store.set('invTab', 'unpaid');
+      if (g === 'bills') store.set('billsTab', 'topay');
       if (g === 'arrived' || g === 'waiting') { store.set('ordersTab', 'special'); store.set('soFilter', { f: g, vendor: '', q: '' }); }
     };
   });
@@ -1998,7 +2001,11 @@ async function viewAccount(_, token) {
         <div class="ft"><button class="primary">Change password</button></div></form></section>
       <section class="panel"><div class="hd"><h2>This device</h2></div><div class="bd">
         <div class="field"><label for="a3">Label printer</label><select id="a3">${Object.entries(LABELS).map(([k, v]) => `<option value="${k}" ${k === size ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></div>
-        ${isStaff() ? `<div class="field"><label for="a4">Default markup % for new parts</label><input id="a4" inputmode="decimal" value="${esc(store.get('defaultMarkup', 40))}"></div>` : ''}
+        ${isStaff() ? `<div class="field"><label for="a4">Default markup % for new parts</label><input id="a4" inputmode="decimal" value="${esc(store.get('defaultMarkup', 40))}"></div>
+        <label>Line up checks on this printer, in inches</label><div class="grid2" style="margin-bottom:4px">
+          <div class="field"><label for="a10" class="muted" style="font-weight:500">Move right (use a minus to move left)</label><input id="a10" inputmode="decimal" value="${esc(store.get('checkDx', 0))}"></div>
+          <div class="field"><label for="a11" class="muted" style="font-weight:500">Move down (use a minus to move up)</label><input id="a11" inputmode="decimal" value="${esc(store.get('checkDy', 0))}"></div></div>
+        <p style="margin:0 0 14px"><button type="button" id="testchk">${icon('print')}Print a test check on plain paper</button></p>` : ''}
         <p class="small" style="margin:0">On an iPad or iPhone, open this site in Safari, tap Share, then Add to Home Screen. It opens full screen like an app.</p></div></section></div>
     ${isAdmin() ? `<form class="panel" id="shopf"><div class="hd"><h2>Shop settings</h2></div><div class="bd"><div class="grid2">
       <div class="field"><label for="a5">Shop name on printouts</label><input id="a5" name="shop_name" value="${esc(s.shop_name)}" required></div>
@@ -2020,7 +2027,8 @@ async function viewAccount(_, token) {
     <form class="panel" id="numf"><div class="hd"><h2>Numbering</h2></div><div class="bd"><div class="grid3">
       <div class="field"><label for="c1n">Next invoice number</label><input id="c1n" name="invoice" inputmode="numeric" value="${nums?.invoice ?? ''}"></div>
       <div class="field"><label for="c2n">Next work order number</label><input id="c2n" name="work_order" inputmode="numeric" value="${nums?.work_order ?? ''}"></div>
-      <div class="field"><label for="c3n">Next purchase order number</label><input id="c3n" name="purchase_order" inputmode="numeric" value="${nums?.purchase_order ?? ''}"></div></div>
+      <div class="field"><label for="c3n">Next purchase order number</label><input id="c3n" name="purchase_order" inputmode="numeric" value="${nums?.purchase_order ?? ''}"></div>
+      <div class="field"><label for="c4n">Next check number</label><input id="c4n" name="next_check" inputmode="numeric" value="${esc(s.next_check ?? '')}" placeholder="From your check paper"></div></div>
       <p class="small muted" style="margin:0">To pick up where QuickBooks left off, set the next invoice number one past your last QuickBooks invoice. Numbers can only go up.</p></div>
       <div class="ft"><button class="primary">Save numbering</button></div></form>
     <section class="panel"><div class="hd"><h2>Your data</h2></div><div class="bd"><p style="margin:0 0 12px">Download every customer, unit, part, work order, invoice, payment, order and time punch as spreadsheet files in one zip. Keep a copy somewhere safe once a week.</p>
@@ -2028,6 +2036,11 @@ async function viewAccount(_, token) {
   $('#out').onclick = guard(async () => { await sb.auth.signOut(); });
   $('#a3').onchange = e => { store.set('labelSize', e.target.value); ok('Label printer saved on this device'); };
   const a4 = $('#a4'); if (a4) a4.onchange = e => { const n = num(e.target.value); if (n !== null) { store.set('defaultMarkup', n); ok('Default markup saved on this device'); } };
+  for (const [id, key] of [['#a10', 'checkDx'], ['#a11', 'checkDy']]) {
+    const el = $(id);
+    if (el) el.onchange = () => { const n = num(el.value) ?? 0; if (Math.abs(n) > 1) { toast('Keep the nudge under 1 inch', 'err'); return; } store.set(key, n); ok('Check position saved on this device'); };
+  }
+  const tc = $('#testchk'); if (tc) tc.onclick = printTestCheck;
   $('#pwf').onsubmit = async e => {
     e.preventDefault();
     const v = fd(e.target);
@@ -2072,6 +2085,8 @@ async function viewAccount(_, token) {
         const n = num(v[k]);
         if (n !== null && n !== Number(nums[k])) await q(sb.rpc('set_next_number', { p_kind: k, p_next: Math.round(n) }));
       }
+      const nc = num(v.next_check);
+      if (nc !== (state.settings.next_check === null ? null : Number(state.settings.next_check))) state.settings = await q(sb.from('shop_settings').update({ next_check: nc === null ? null : Math.round(nc) }).eq('id', 1).select('*').single());
       ok('Numbering saved');
       route();
     });
@@ -2251,12 +2266,13 @@ const TIME = {
 
 /* ---------- Office numbers on the dashboard ---------- */
 async function officeNumbers() {
-  const [ready, open, sos] = await Promise.all([
+  const [ready, open, sos, bills] = await Promise.all([
     q(sb.from('work_orders').select('id').eq('kind', 'job').eq('status', 'complete').limit(2000)),
     q(sb.from('invoices').select('balance').eq('status', 'open').limit(5000)),
     q(sb.from('special_orders').select('status').in('status', ['to_order', 'arrived']).limit(5000)),
+    q(sb.from('vendor_bills').select('amount').eq('status', 'open').lte('due_date', addDays(todayStr(), 7)).limit(5000)),
   ]);
-  return { ready: ready.length, owed: open.reduce((a, i) => a + Number(i.balance), 0), arrived: sos.filter(o => o.status === 'arrived').length, toOrder: sos.filter(o => o.status === 'to_order').length };
+  return { billsDue: bills.reduce((a, b) => a + Number(b.amount), 0), ready: ready.length, owed: open.reduce((a, i) => a + Number(i.balance), 0), arrived: sos.filter(o => o.status === 'arrived').length, toOrder: sos.filter(o => o.status === 'to_order').length };
 }
 
 /* ---------- printing ---------- */
@@ -3046,14 +3062,32 @@ function receivePODialog(po, lines, after) {
     <table class="stack"><thead><tr><th>Part</th><th class="num">Still due</th><th class="num">Received now</th></tr></thead><tbody>
     ${open.map(l => `<tr><td><b>${esc(l.part_number || '')}</b> ${esc(l.description)}${l.special_orders ? `<div class="muted small">Special order for ${esc(l.special_orders.customers?.name || '')}</div>` : ''}</td><td class="num">${qf(l.qty - l.qty_received)}</td>
       <td class="num"><input data-rq="${l.id}" value="${qf(l.qty - l.qty_received)}" inputmode="decimal" style="width:84px;text-align:right" aria-label="Received now" ${l.special_order_id ? 'readonly' : ''}></td></tr>`).join('')}</tbody></table>
+    <div class="panel" style="margin:16px 0 0"><div class="hd"><h2>Vendor’s invoice</h2><span class="muted small">Fill this in if the invoice came with the parts. It goes on Bills to pay.</span></div><div class="bd"><div class="grid3">
+      <div class="field"><label for="rb1">Invoice number</label><input id="rb1" name="bill_number"></div>
+      <div class="field"><label for="rb2">Invoice date</label><input id="rb2" name="bill_date" type="date" value="${todayStr()}"></div>
+      <div class="field"><label for="rb3">Amount</label><input id="rb3" name="amount" inputmode="decimal"></div></div></div></div>
     <div class="row" style="margin-top:14px"><button class="primary">${icon('arrived')}Receive</button><button type="button" class="quiet" id="rpzero">Set all to 0</button></div></form>`, { wide: true });
-  $('#rpzero', dlg).onclick = () => $$('[data-rq]', dlg).forEach(i => { if (!i.readOnly) i.value = '0'; });
+  const recvCost = () => $$('[data-rq]', dlg).reduce((a, i) => { const l = open.find(x => String(x.id) === i.dataset.rq); return a + (num(i.value) || 0) * (Number(l?.unit_cost) || 0); }, 0);
+  let amtTouched = false;
+  const amtEl = $('#rb3', dlg);
+  amtEl.value = recvCost().toFixed(2);
+  amtEl.oninput = () => { amtTouched = true; };
+  $$('[data-rq]', dlg).forEach(i => { i.addEventListener('input', () => { if (!amtTouched) amtEl.value = recvCost().toFixed(2); }); });
+  $('#rpzero', dlg).onclick = () => { $$('[data-rq]', dlg).forEach(i => { if (!i.readOnly) i.value = '0'; }); if (!amtTouched) amtEl.value = recvCost().toFixed(2); };
   $('#rpf', dlg).onsubmit = async e => {
     e.preventDefault();
     const pay = $$('[data-rq]', dlg).map(i => ({ id: Number(i.dataset.rq), qty: num(i.value) || 0 })).filter(x => x.qty > 0);
     if (!pay.length) { toast('Nothing to receive', 'err'); return; }
+    const fv = fd(e.target), billNo = (fv.bill_number || '').trim(), billAmt = num(fv.amount);
+    if (billNo && !(billAmt > 0)) { toast('Enter the invoice amount', 'err'); return; }
     await busy(e.submitter, async () => {
       await q(sb.rpc('po_receive', { p_lines: pay }));
+      if (billNo) {
+        try {
+          await q(sb.from('vendor_bills').insert({ vendor_id: po.vendor_id, bill_number: billNo, bill_date: fv.bill_date || todayStr(), due_date: dueFrom(po.vendor_id, fv.bill_date || todayStr()) || null, amount: r2(billAmt), po_id: po.id }));
+          ok(`Bill ${billNo} added to Bills`);
+        } catch (err) { toast(`Parts received, but the bill wasn’t saved: ${friendly(err)}`, 'err'); }
+      }
       closeDialog();
       const so = lines.filter(l => l.special_order_id && pay.some(p => p.id === l.id));
       ok('Received');
@@ -3221,7 +3255,7 @@ function downloadBlob(name, blob) {
 }
 const EXPORT = [['customers', 'id'], ['units', 'id'], ['vendors', 'id'], ['items', 'id'], ['item_costs', 'item_id'], ['item_barcodes', 'barcode'], ['inventory_txns', 'id'],
   ['work_orders', 'id'], ['wo_parts', 'id'], ['wo_labor', 'id'], ['wo_photos', 'id'], ['invoices', 'id'], ['invoice_lines', 'id'], ['payments', 'id'],
-  ['special_orders', 'id'], ['purchase_orders', 'id'], ['po_lines', 'id'], ['time_punches', 'id'], ['job_time', 'id'], ['schedule_events', 'id'], ['profiles', 'id'], ['shop_settings', 'id']];
+  ['special_orders', 'id'], ['purchase_orders', 'id'], ['po_lines', 'id'], ['vendor_bills', 'id'], ['vendor_payments', 'id'], ['time_punches', 'id'], ['job_time', 'id'], ['schedule_events', 'id'], ['profiles', 'id'], ['shop_settings', 'id']];
 function toCsv(rows) {
   if (!rows.length) return '';
   const keys = [...new Set(rows.flatMap(r => Object.keys(r)))];
@@ -3248,8 +3282,288 @@ async function exportAll(msg) {
   ok('Download ready');
 }
 
+/* ---------- Bills from vendors (accounts payable) and check printing ---------- */
+const PAYV = { check: 'Check', ach: 'ACH', card: 'Card', cash: 'Cash', other: 'Other' };
+const termsDays = t => { const m = String(t || '').match(/(\d+)/); return m ? Number(m[1]) : 0; };
+const vendorById = id => state.vendors.find(v => v.id === Number(id));
+const dueFrom = (vendorId, billDate) => billDate ? addDays(billDate, termsDays(vendorById(vendorId)?.terms)) : '';
+function dollarsInWords(amount) {
+  const ones = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+  const tens = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+  const small = n => {
+    let s = '';
+    if (n >= 100) { s += ones[Math.floor(n / 100)] + ' hundred'; n %= 100; if (n) s += ' '; }
+    if (n >= 20) { s += tens[Math.floor(n / 10)]; if (n % 10) s += '-' + ones[n % 10]; } else if (n) s += ones[n];
+    return s;
+  };
+  const cents = Math.round(Number(amount) * 100);
+  let d = Math.floor(cents / 100);
+  const parts = [];
+  for (const [v, name] of [[1e9, 'billion'], [1e6, 'million'], [1e3, 'thousand'], [1, '']]) {
+    if (d >= v) { parts.push(small(Math.floor(d / v)) + (name ? ' ' + name : '')); d %= v; }
+  }
+  const w = parts.join(' ') || 'zero';
+  return `${w.charAt(0).toUpperCase()}${w.slice(1)} and ${String(cents % 100).padStart(2, '0')}/100`;
+}
+async function viewBills(_, token) {
+  let tab = store.get('billsTab', 'topay');
+  if (!['topay', 'paid', 'vendors'].includes(tab)) tab = 'topay';
+  main.innerHTML = `${ph('Bills', '', `<button id="bvend">${icon('plus')}Vendor</button><button class="primary" id="bnew">${icon('plus')}Enter bill</button>`)}
+    <div class="tabs" id="btabs">${[['topay', 'To pay'], ['paid', 'Payments'], ['vendors', 'Vendors']].map(([k, v]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${v}</button>`).join('')}</div><div id="bpane">${skel()}</div>`;
+  const show = async k => {
+    store.set('billsTab', k);
+    $$('#btabs button').forEach(b => b.classList.toggle('on', b.dataset.t === k));
+    await BILLS[k]($('#bpane'), token, () => show(k));
+  };
+  $('#bnew').onclick = () => billDialog(null, {}, () => show('topay'));
+  $('#bvend').onclick = () => vendorDialog(null, () => show('vendors'));
+  $$('#btabs button').forEach(b => { b.onclick = () => show(b.dataset.t).catch(fail); });
+  await show(tab);
+}
+const BILLS = {
+  async topay(pane, token, again) {
+    const rows = await q(sb.from('vendor_bills').select('*, vendors(id, name, terms)').eq('status', 'open').order('due_date', { ascending: true, nullsFirst: true }).limit(2000));
+    if (!live(token)) return;
+    const f = { due: '', vendor: '', ...store.get('billsFilter', {}) };
+    pane.innerHTML = `<section class="panel"><div class="hd"><div class="row"><label for="bdue" style="margin:0">Due by</label><input id="bdue" type="date" value="${esc(f.due)}" style="width:auto"></div>
+        <select id="bven" style="width:auto;max-width:240px" aria-label="Vendor"><option value="">Every vendor</option>${[...new Map(rows.map(b => [String(b.vendor_id), b.vendors?.name || ''])).entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([id, n]) => `<option value="${id}" ${id === f.vendor ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+        <span class="acts" style="margin-left:auto"><button class="quiet" id="bprint">${icon('print')}Print list</button></span></div>
+      <div class="bulk" id="bbulk" hidden><span id="bcnt"></span><span class="acts"><button class="primary mini" id="bpay">${icon('money')}Pay selected</button></span></div>
+      <div id="blist"></div></section>`;
+    let list = [];
+    const draw = () => {
+      const due = $('#bdue', pane).value, ven = $('#bven', pane).value;
+      store.set('billsFilter', { due, vendor: ven });
+      list = rows.filter(b => (!due || !b.due_date || b.due_date <= due) && (!ven || String(b.vendor_id) === ven));
+      const groups = {};
+      for (const b of list) (groups[b.vendor_id] = groups[b.vendor_id] || []).push(b);
+      const keys = Object.keys(groups).sort((a, b) => (groups[a][0].vendors?.name || '').localeCompare(groups[b][0].vendors?.name || ''));
+      const total = list.reduce((a, b) => a + Number(b.amount), 0);
+      $('#blist', pane).innerHTML = list.length ? `<div class="scroll"><table class="stack"><thead><tr><th class="chk"></th><th>Vendor invoice</th><th>Date</th><th>Due</th><th>PO</th><th>Memo</th><th class="num">Amount</th></tr></thead><tbody>
+        ${keys.map(k => { const g = groups[k], sum = g.reduce((a, b) => a + Number(b.amount), 0); return `<tr class="sec"><td colspan="7"><label class="check" style="min-height:0"><input type="checkbox" data-grp="${k}" aria-label="Select all from ${esc(g[0].vendors?.name || '')}">${esc(g[0].vendors?.name || '')}<span class="muted" style="font-weight:500">${g[0].vendors?.terms ? esc(g[0].vendors.terms) + ', ' : ''}${g.length} bill${g.length === 1 ? '' : 's'}, ${money(sum)}</span></label></td></tr>
+          ${g.map(b => `<tr class="click" data-b="${b.id}"><td class="chk"><input type="checkbox" data-pick="${b.id}" data-v="${k}" aria-label="Select"></td><td><b>${esc(b.bill_number)}</b>${Number(b.amount) < 0 ? ' <span class="tag">Credit</span>' : ''}</td><td class="nowrap">${esc(fmtDate(b.bill_date))}</td>
+            <td class="nowrap ${b.due_date && b.due_date < todayStr() ? 'neg' : ''}">${esc(fmtDate(b.due_date) || 'On receipt')}</td><td>${b.po_id ? `<a href="#po-${b.po_id}">#${b.po_id}</a>` : ''}</td><td>${esc(b.memo || '')}</td><td class="num">${money(b.amount)}</td></tr>`).join('')}`; }).join('')}
+        <tr class="sumrow"><td></td><td colspan="5"><b>${list.length} bill${list.length === 1 ? '' : 's'}</b></td><td class="num"><b>${money(total)}</b></td></tr></tbody></table></div>`
+        : `<div class="empty">${icon('bills')}<b>${rows.length ? 'Nothing due by that date' : 'No bills to pay'}</b>${rows.length ? '' : 'Enter a vendor’s invoice here, or when you receive a purchase order.'}</div>`;
+      const sel = () => $$('[data-pick]', pane).filter(c => c.checked).map(c => list.find(b => String(b.id) === c.dataset.pick));
+      const bulk = () => { const s = sel(); $('#bbulk', pane).hidden = !s.length; $('#bcnt', pane).textContent = `${s.length} selected, ${money(s.reduce((a, b) => a + Number(b.amount), 0))}`; };
+      $$('[data-pick]', pane).forEach(c => { c.onclick = e => e.stopPropagation(); c.onchange = bulk; });
+      $$('[data-grp]', pane).forEach(c => { c.onchange = () => { $$(`[data-v="${c.dataset.grp}"]`, pane).forEach(x => { x.checked = c.checked; }); bulk(); }; });
+      $$('tr[data-b]', pane).forEach(tr => { tr.onclick = e => { if (e.target.closest('input,a')) return; billDialog(list.find(b => String(b.id) === tr.dataset.b), {}, again); }; });
+      $('#bpay', pane).onclick = () => payBillsDialog(sel(), again);
+      bulk();
+    };
+    $('#bdue', pane).onchange = draw;
+    $('#bven', pane).onchange = draw;
+    $('#bprint', pane).onclick = () => {
+      const groups = {};
+      for (const b of list) (groups[b.vendors?.name || ''] = groups[b.vendors?.name || ''] || []).push(b);
+      const due = $('#bdue', pane).value;
+      printHtml(`<div class="hdr"><div><h1>Bills to pay</h1>${due ? `Due by ${esc(fmtDate(due))}` : 'Everything unpaid'}, printed ${esc(fmtDate(todayStr()))}</div><img src="brand/logo.png" alt=""></div>
+        <table><thead><tr><th>Vendor invoice</th><th>Date</th><th>Due</th><th>Memo</th><th class="r">Amount</th></tr></thead><tbody>
+        ${Object.keys(groups).sort().map(n => `<tr class="sec"><td colspan="4">${esc(n)}</td><td class="r">${money(groups[n].reduce((a, b) => a + Number(b.amount), 0))}</td></tr>${groups[n].map(b => `<tr><td>${esc(b.bill_number)}</td><td>${esc(fmtDate(b.bill_date))}</td><td>${esc(fmtDate(b.due_date))}</td><td>${esc(b.memo || '')}</td><td class="r">${money(b.amount)}</td></tr>`).join('')}`).join('')}</tbody></table>
+        <div class="tot"><div class="big"><span>Total</span><span>${money(list.reduce((a, b) => a + Number(b.amount), 0))}</span></div></div>`);
+    };
+    draw();
+  },
+
+  async paid(pane, token, again) {
+    const rows = await q(sb.from('vendor_payments').select('*, vendors(name), vendor_bills(id)').order('paid_on', { ascending: false }).order('id', { ascending: false }).limit(300));
+    if (!live(token)) return;
+    pane.innerHTML = `<section class="panel">${rows.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Vendor</th><th>How</th><th>Check or reference</th><th class="num">Bills</th><th class="num">Amount</th><th></th></tr></thead><tbody>
+      ${rows.map(p => `<tr class="click ${p.voided_at ? 'gone' : ''}" data-p="${p.id}"><td class="nowrap">${esc(fmtDate(p.paid_on))}</td><td><span class="strike"><b>${esc(p.vendors?.name || '')}</b></span></td><td>${esc(PAYV[p.method])}</td><td>${esc(p.reference || '')}</td><td class="num">${p.vendor_bills.length}</td><td class="num"><span class="strike">${money(p.amount)}</span></td><td>${p.voided_at ? '<span class="tag">Void</span>' : ''}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="empty">${icon('bills')}<b>No payments yet</b>Pay bills from the To pay tab.</div>`}</section>`;
+    $$('tr[data-p]', pane).forEach(tr => { tr.onclick = () => paymentDetail(rows.find(p => String(p.id) === tr.dataset.p), again).catch(fail); });
+  },
+
+  async vendors(pane, token, again) {
+    const [vs, open] = await Promise.all([q(sb.from('vendors').select('*').order('name')), q(sb.from('vendor_bills').select('vendor_id, amount').eq('status', 'open').limit(5000))]);
+    if (!live(token)) return;
+    const owed = {};
+    for (const b of open) owed[b.vendor_id] = (owed[b.vendor_id] || 0) + Number(b.amount);
+    pane.innerHTML = `<section class="panel">${vs.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Vendor</th><th>Terms</th><th>Phone</th><th>Email</th><th>Our account number</th><th class="num">Owed</th></tr></thead><tbody>
+      ${vs.map(v => `<tr class="click" data-v="${v.id}"><td><b>${esc(v.name)}</b></td><td>${esc(v.terms || '')}</td><td class="nowrap">${esc(v.phone || '')}</td><td>${esc(v.email || '')}</td><td>${esc(v.account_no || '')}</td><td class="num">${owed[v.id] ? money(owed[v.id]) : ''}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="empty">${icon('orders')}<b>No vendors yet</b>Vendors are added when you type a new one on a part, order or bill.</div>`}</section>`;
+    $$('tr[data-v]', pane).forEach(tr => { tr.onclick = () => vendorDialog(vs.find(v => String(v.id) === tr.dataset.v), again); });
+  },
+};
+function vendorDialog(v, after) {
+  openDialog(v ? v.name : 'New vendor', `<form id="vdf"><div class="grid2">
+    <div class="field"><label for="vd1">Name, as it prints on checks</label><input id="vd1" name="name" required value="${esc(v?.name || '')}"></div>
+    <div class="field"><label for="vd2">Terms</label><input id="vd2" name="terms" list="vterms" value="${esc(v?.terms || '')}" placeholder="Net 30"><datalist id="vterms"><option value="Due on receipt"><option value="Net 10"><option value="Net 15"><option value="Net 30"><option value="Net 60"></datalist></div>
+    <div class="field"><label for="vd3">Phone</label><input id="vd3" name="phone" type="tel" value="${esc(v?.phone || '')}"></div>
+    <div class="field"><label for="vd4">Email</label><input id="vd4" name="email" type="email" value="${esc(v?.email || '')}"></div>
+    <div class="field"><label for="vd5">Our account number with them</label><input id="vd5" name="account_no" value="${esc(v?.account_no || '')}"></div></div>
+    <div class="field"><label for="vd6">Mailing address, for the check</label><textarea id="vd6" name="address" placeholder="PO Box 123&#10;City, ST 12345">${esc(v?.address || '')}</textarea></div>
+    <div class="field"><label for="vd7">Notes</label><input id="vd7" name="notes" value="${esc(v?.notes || '')}"></div>
+    <button class="primary">${v ? 'Save vendor' : 'Add vendor'}</button></form>`, { wide: true });
+  $('#vdf', dlg).onsubmit = async e => {
+    e.preventDefault();
+    const d = fd(e.target);
+    const row = { name: d.name.trim(), terms: blank(d.terms), phone: blank(d.phone), email: blank(d.email), account_no: blank(d.account_no), address: blank(d.address), notes: blank(d.notes) };
+    await busy(e.submitter, async () => {
+      if (v) await q(sb.from('vendors').update(row).eq('id', v.id)); else await q(sb.from('vendors').insert(row));
+      state.vendors = await q(sb.from('vendors').select('id, name, terms').order('name'));
+      closeDialog();
+      ok(v ? 'Vendor saved' : 'Vendor added');
+      after();
+    });
+  };
+}
+function billDialog(b, pre = {}, after = () => {}) {
+  const vname = b ? b.vendors?.name || vendorById(b.vendor_id)?.name || '' : pre.vendorName || '';
+  const credit = b && Number(b.amount) < 0;
+  openDialog(b ? `Bill ${b.bill_number}` : 'Enter a bill', `<form id="bdf">${vendorList()}
+    ${b?.po_id || pre.poId ? `<p class="muted">From purchase order #${b?.po_id || pre.poId}</p>` : ''}
+    <div class="grid2">
+      <div class="field"><label for="bd1">Vendor</label><input id="bd1" name="vendor" list="vendors" required value="${esc(vname)}"></div>
+      <div class="field"><label for="bd2">Vendor’s invoice number</label><input id="bd2" name="bill_number" required value="${esc(b?.bill_number || '')}"></div>
+      <div class="field"><label for="bd3">Invoice date</label><input id="bd3" name="bill_date" type="date" required value="${esc(b?.bill_date || todayStr())}"></div>
+      <div class="field"><label for="bd4">Due</label><input id="bd4" name="due_date" type="date" value="${esc(b?.due_date || '')}"></div>
+      <div class="field"><label for="bd5">Amount</label><input id="bd5" name="amount" inputmode="decimal" required value="${b ? Math.abs(Number(b.amount)).toFixed(2) : pre.amount ? Number(pre.amount).toFixed(2) : ''}"></div>
+      <div class="field"><label for="bd6">Memo</label><input id="bd6" name="memo" value="${esc(b?.memo || '')}" placeholder="Freight, shop supplies"></div></div>
+    <label class="check"><input type="checkbox" name="credit" ${credit ? 'checked' : ''}>This is a credit from the vendor, like a return</label>
+    <div class="row" style="margin-top:12px"><button class="primary">${b ? 'Save bill' : 'Enter bill'}</button>${b ? `<button type="button" class="quiet danger" id="bdvoid">${icon('ban')}Void bill</button>` : ''}</div></form>`, { wide: true });
+  const f = $('#bdf', dlg);
+  let dueTouched = !!b?.due_date;
+  f.due_date.oninput = () => { dueTouched = true; };
+  const setDue = () => { if (dueTouched) return; const v = state.vendors.find(x => x.name.toLowerCase() === f.vendor.value.trim().toLowerCase()); f.due_date.value = v ? dueFrom(v.id, f.bill_date.value) : f.bill_date.value; };
+  f.vendor.onchange = f.bill_date.onchange = setDue;
+  if (!b) setDue();
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const d = fd(f), amt = num(d.amount);
+    if (!(amt > 0)) { toast('Enter the amount', 'err'); return; }
+    await busy(e.submitter, async () => {
+      const row = { vendor_id: await vendorIdFor(d.vendor), bill_number: d.bill_number.trim(), bill_date: d.bill_date, due_date: blank(d.due_date), amount: r2(f.credit.checked ? -amt : amt), memo: blank(d.memo) };
+      if (!b && pre.poId) row.po_id = pre.poId;
+      if (b) await q(sb.from('vendor_bills').update(row).eq('id', b.id)); else await q(sb.from('vendor_bills').insert(row));
+      closeDialog();
+      ok(b ? 'Bill saved' : `Bill ${row.bill_number} entered`);
+      after();
+    });
+  };
+  const vd = $('#bdvoid', dlg);
+  if (vd) vd.onclick = guard(async () => {
+    if (!await confirmBox('Void bill', `Void ${vname} invoice ${b.bill_number}? It stays on record as void and won’t be paid.`, 'Void bill', true)) return;
+    await q(sb.from('vendor_bills').update({ status: 'void' }).eq('id', b.id));
+    ok('Bill voided');
+    after();
+  });
+}
+function payBillsDialog(bills, after) {
+  bills = bills.filter(Boolean);
+  if (!bills.length) return;
+  const groups = {};
+  for (const b of bills) (groups[b.vendor_id] = groups[b.vendor_id] || { name: b.vendors?.name || '', bills: [] }).bills.push(b);
+  const keys = Object.keys(groups).sort((a, b) => groups[a].name.localeCompare(groups[b].name));
+  const totals = Object.fromEntries(keys.map(k => [k, groups[k].bills.reduce((a, b) => a + Number(b.amount), 0)]));
+  const next = Number(state.settings.next_check) || null;
+  let method = 'check';
+  openDialog(keys.length === 1 ? `Pay ${groups[keys[0]].name}` : `Pay ${keys.length} vendors`, `<form id="pbf">
+    <label>How you’re paying</label><div class="seg" id="pbm" style="margin:0 0 14px">${Object.entries(PAYV).filter(([k]) => k !== 'other').map(([k, v]) => `<button type="button" data-m="${k}" class="${k === method ? 'on' : ''}">${v}</button>`).join('')}</div>
+    <div class="field" style="max-width:220px"><label for="pb1">Date</label><input id="pb1" name="paid_on" type="date" value="${todayStr()}" required></div>
+    <table class="stack"><thead><tr><th>Vendor</th><th class="num">Bills</th><th class="num">Amount</th><th id="pbrefh">Check number</th></tr></thead><tbody>
+      ${keys.map((k, i) => `<tr><td><b>${esc(groups[k].name)}</b></td><td class="num">${groups[k].bills.length}</td><td class="num ${totals[k] <= 0 ? 'neg' : ''}">${money(totals[k])}</td><td><input data-ref="${k}" value="${next ? next + i : ''}" inputmode="numeric" style="max-width:150px" aria-label="Check number for ${esc(groups[k].name)}"></td></tr>`).join('')}
+      <tr class="sumrow"><td><b>Total</b></td><td></td><td class="num"><b>${money(Object.values(totals).reduce((a, b) => a + b, 0))}</b></td><td></td></tr></tbody></table>
+    <p class="muted small" id="pbnote" style="margin:10px 0 14px">One check goes to each vendor. Credits come off that vendor’s check.</p>
+    <button class="primary">${icon('money')}Pay ${keys.length === 1 ? 'bill' + (bills.length === 1 ? '' : 's') : keys.length + ' vendors'}</button></form>`, { wide: true });
+  $$('[data-m]', dlg).forEach(btn => {
+    btn.onclick = () => {
+      method = btn.dataset.m;
+      $$('[data-m]', dlg).forEach(x => x.classList.toggle('on', x === btn));
+      $('#pbrefh', dlg).textContent = method === 'check' ? 'Check number' : 'Reference';
+      $$('[data-ref]', dlg).forEach((inp, i) => { inp.value = method === 'check' && next ? next + i : ''; inp.placeholder = method === 'check' ? '' : 'Optional'; });
+      $('#pbnote', dlg).textContent = method === 'check' ? 'One check goes to each vendor. Credits come off that vendor’s check.' : 'Credits come off each vendor’s total.';
+    };
+  });
+  $('#pbf', dlg).onsubmit = async e => {
+    e.preventDefault();
+    const bad = keys.find(k => totals[k] <= 0);
+    if (bad) { toast(`Credits for ${groups[bad].name} are more than the bills. Leave the credit for later or add bills.`, 'err'); return; }
+    const refs = Object.fromEntries($$('[data-ref]', dlg).map(i => [i.dataset.ref, i.value.trim()]));
+    if (method === 'check' && Object.values(refs).some(r => !r)) { toast('Enter a check number for each vendor', 'err'); return; }
+    const paidOn = fd(e.target).paid_on;
+    await busy(e.submitter, async () => {
+      const pids = await q(sb.rpc('pay_bills', { p_ids: bills.map(b => b.id), p_paid_on: paidOn, p_method: method, p_refs: refs }));
+      state.settings = await q(sb.from('shop_settings').select('*').eq('id', 1).single());
+      closeDialog();
+      ok(`${pids.length} payment${pids.length === 1 ? '' : 's'} recorded`);
+      if (method === 'check' && await confirmBox('Print checks', `Print ${pids.length} check${pids.length === 1 ? '' : 's'} now? Load your check paper first.`, 'Print checks')) await printChecks(pids);
+      after();
+    });
+  };
+}
+async function paymentDetail(p, after) {
+  const bills = await q(sb.from('vendor_bills').select('*').eq('payment_id', p.id).order('bill_date'));
+  const isVoid = !!p.voided_at;
+  openDialog(`${PAYV[p.method]}${p.reference ? ' ' + p.reference : ''} to ${p.vendors?.name || ''}`, `
+    <p>${esc(fmtDate(p.paid_on))}, <b>${money(p.amount)}</b>${isVoid ? ` <span class="tag">Void${p.void_reason ? ': ' + esc(p.void_reason) : ''}</span>` : ''}</p>
+    ${isVoid ? '<p class="muted">The bills went back to To pay when this was voided.</p>' : `<table class="stack"><thead><tr><th>Vendor invoice</th><th>Date</th><th class="num">Amount</th></tr></thead><tbody>${bills.map(b => `<tr><td>${esc(b.bill_number)}</td><td>${esc(fmtDate(b.bill_date))}</td><td class="num">${money(b.amount)}</td></tr>`).join('')}</tbody></table>`}
+    <div class="row" style="margin-top:14px">${!isVoid && p.method === 'check' ? `<button id="pdprint">${icon('print')}Print check</button>` : ''}${isVoid ? '' : `<button class="quiet danger" id="pdvoid">${icon('ban')}Void payment</button>`}</div>`, { wide: true });
+  const pp = $('#pdprint', dlg); if (pp) pp.onclick = () => printChecks([p.id]).catch(fail);
+  const pv = $('#pdvoid', dlg);
+  if (pv) pv.onclick = () => {
+    openDialog('Void payment', `<form id="pvf"><p>Voiding puts ${bills.length === 1 ? 'the bill' : `all ${bills.length} bills`} back on To pay. Use this for a check that printed wrong or was never sent.</p>
+      <div class="field"><label for="pv1">Reason</label><input id="pv1" name="reason" required placeholder="Check jammed in printer"></div><button class="danger">Void payment</button></form>`);
+    $('#pvf', dlg).onsubmit = async e => { e.preventDefault(); const d = fd(e.target); await busy(e.submitter, async () => { await q(sb.rpc('void_vendor_payment', { p_id: p.id, p_reason: d.reason })); closeDialog(); ok('Payment voided'); after(); }); };
+  };
+}
+// Voucher checks: check on the top third of a letter page, two stubs below. Positions match common QuickBooks-compatible voucher check paper.
+const CHECK_CSS = `@page{size:letter;margin:0}
+  #print-area .cpage{position:relative;width:8.5in;height:11in;overflow:hidden;font:10.5pt/1.25 Arial,Helvetica,sans-serif;color:#000;break-after:page;page-break-after:always}
+  #print-area .cpage:last-child{break-after:auto;page-break-after:auto}
+  #print-area .cin{position:absolute;inset:0}
+  #print-area .f{position:absolute;white-space:nowrap}
+  #print-area .words{width:6.9in;overflow:hidden}
+  #print-area .stub{position:absolute;left:0.45in;width:7.6in;font-size:9.5pt}
+  #print-area .stub .sh{display:flex;gap:0.4in;font-weight:bold;border-bottom:1px solid #000;padding-bottom:3px}
+  #print-area .stub .sh span:first-child{flex:1}
+  #print-area .stub table{width:100%;border-collapse:collapse;margin-top:4px}
+  #print-area .stub th,#print-area .stub td{text-align:left;padding:2px 4px;border-bottom:1px solid #bbb;font-size:9pt;background:none}
+  #print-area .stub th{border-bottom:1px solid #000;font:bold 9pt/1.3 Arial,Helvetica,sans-serif;color:#000;white-space:nowrap}
+  #print-area .stub .r{text-align:right}
+  #print-area .stub .stt{text-align:right;font:bold 10pt/1.3 Arial,Helvetica,sans-serif;margin-top:4px}
+  #print-area .testmark{position:absolute;left:0.45in;top:10.55in;font-size:8pt;color:#666}`;
+function checkPage(p, bills, test = false) {
+  const dx = Number(store.get('checkDx', 0)) || 0, dy = Number(store.get('checkDy', 0)) || 0;
+  const v = p.vendors || {};
+  const words = dollarsInWords(p.amount);
+  const memo = v.account_no ? `Acct ${v.account_no}` : bills.map(b => b.bill_number).join(', ').slice(0, 60);
+  const d = pdate(p.paid_on);
+  const date = `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}/${d.getFullYear()}`;
+  const amt = Number(p.amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const shown = bills.slice(0, 10);
+  const stub = top => `<div class="stub" style="top:${top}in"><div class="sh"><span>${esc(v.name || '')}</span><span>${date}</span><span>Check ${esc(p.reference || '')}</span></div>
+    <table><thead><tr><th>Date</th><th>Type</th><th>Reference</th><th class="r">Original amt.</th><th class="r">Payment</th></tr></thead><tbody>
+    ${shown.map(b => `<tr><td>${esc(fmtDate(b.bill_date))}</td><td>${Number(b.amount) < 0 ? 'Credit' : 'Bill'}</td><td>${esc(b.bill_number)}</td><td class="r">${Number(b.amount).toFixed(2)}</td><td class="r">${Number(b.amount).toFixed(2)}</td></tr>`).join('')}
+    ${bills.length > shown.length ? `<tr><td colspan="5">and ${bills.length - shown.length} more</td></tr>` : ''}</tbody></table>
+    <div class="stt">Check amount ${money(p.amount)}</div></div>`;
+  return `<div class="cpage"><div class="cin" style="transform:translate(${dx}in,${dy}in)">
+    <div class="f" style="top:0.62in;left:6.55in">${date}</div>
+    <div class="f" style="top:1.06in;left:0.95in">${esc(v.name || '')}</div>
+    <div class="f" style="top:1.06in;left:6.75in">**${amt}</div>
+    <div class="f words" style="top:1.42in;left:0.45in">${esc(words)}${'*'.repeat(Math.max(0, 95 - words.length))}</div>
+    <div class="f" style="top:1.8in;left:0.95in;white-space:pre-line;line-height:1.3">${esc(v.name || '')}${v.address ? '\n' + esc(v.address) : ''}</div>
+    <div class="f" style="top:2.78in;left:0.7in">${esc(memo)}</div>
+    ${stub(3.72)}${stub(7.22)}</div>${test ? '<div class="testmark">Test check. Hold this page against a blank check to line up the fields, then adjust the nudge in Account.</div>' : ''}</div>`;
+}
+async function printChecks(ids) {
+  const pays = await q(sb.from('vendor_payments').select('*, vendors(name, address, account_no)').in('id', ids).eq('method', 'check').is('voided_at', null).order('reference'));
+  const bills = await q(sb.from('vendor_bills').select('*').in('payment_id', ids).order('bill_date'));
+  if (!pays.length) { toast('No checks to print', 'err'); return; }
+  $('#print-area').innerHTML = `<style>${CHECK_CSS}</style>${pays.map(p => checkPage(p, bills.filter(b => b.payment_id === p.id))).join('')}`;
+  setTimeout(() => window.print(), 300);
+}
+function printTestCheck() {
+  const p = { amount: 1234.56, paid_on: todayStr(), reference: '0000', vendors: { name: 'Sample Vendor Supply', address: 'PO Box 100\nDes Moines, IA 50301', account_no: 'V-1001' } };
+  const bills = [{ bill_date: todayStr(), bill_number: 'INV-1001', amount: 1000 }, { bill_date: todayStr(), bill_number: 'INV-1002', amount: 234.56 }];
+  $('#print-area').innerHTML = `<style>${CHECK_CSS}</style>${checkPage(p, bills, true)}`;
+  setTimeout(() => window.print(), 300);
+}
+
 const ROUTES = { home: viewHome, time: viewTime, schedule: viewSchedule, scan: viewScan, inventory: viewInventory, item: viewItem, 'new-item': viewNewItem, workorders: viewWorkOrders, wo: viewWO, 'new-wo': viewNewWO, customers: viewCustomers, customer: viewCustomer, employees: viewEmployees, import: viewImport, account: viewAccount,
-  'new-est': (id, token) => viewNewWO(id, token, 'estimate'), invoices: viewInvoices, invoice: viewInvoice, orders: viewOrders, po: viewPO, reports: viewReports };
+  'new-est': (id, token) => viewNewWO(id, token, 'estimate'), invoices: viewInvoices, invoice: viewInvoice, bills: viewBills, orders: viewOrders, po: viewPO, reports: viewReports };
 
 /* ---------- start ---------- */
 sb.auth.onAuthStateChange(event => { if (event === 'SIGNED_OUT' && state.me) showLogin(); });

@@ -81,6 +81,7 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
   - Reorder list by vendor, filling each part back to "Stock up to" (or twice the reorder point).
 - **Reports:** sales by month, sales tax collected, money taken in by payment type, parts profit, tech efficiency. CSV downloads.
 - **Settings:** sales tax rate, labor taxed by default, shop address and phone on printouts, invoice note, time zone, next invoice, work order and purchase order numbers.
+- **Bills from vendors (accounts payable):** enter a vendor's invoice by itself or while receiving a purchase order; due dates come from the vendor's terms; duplicate invoice numbers are blocked. Pay several bills at once with one check per vendor (credits come off the check), then print voucher checks on check paper. Void a payment to put its bills back. Vendors list with terms, address and account number. Check alignment and a test check live under Account.
 - **Download everything:** every table as CSV files in one zip (admin, under Account).
 - **Look:** sharper corners, firmer buttons with a pressed state, consistent borders.
 
