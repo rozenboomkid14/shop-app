@@ -1,6 +1,6 @@
-# Shop app
+# Vanderbeek Truck Accessories shop app
 
-Shop management for a diesel and fleet repair shop. It runs in a web browser on computers, iPads and iPhones.
+Shop management for Vanderbeek Truck Accessories. It runs in a web browser on computers, iPads and iPhones.
 
 ## What works now (phase 1)
 
@@ -28,11 +28,22 @@ Shop management for a diesel and fleet repair shop. It runs in a web browser on 
 - **Customers and units**, with service history.
 - **QuickBooks Desktop import.** Brings in the Item List and Customer List exported as CSV.
 
+## Phase 2: dashboard and schedule
+
+- **Dashboard** (the logo always comes back here): today's jobs by tech, time off and drop-offs, open work orders by status, jobs with no day, low stock, and a quick scan box.
+- **Schedule board**
+  - One week, a row per tech plus Shop and Unassigned.
+  - Drag a job to another day or tech with a mouse, or press and hold on an iPad.
+  - Jobs can run several days, and estimated hours fill a load bar against the tech's day.
+  - Appointments, time off, shop closures and notes sit on the board too.
+  - The board updates live on every device.
+  - Phones get a list view.
+- **Shop settings** (admin): hours per day and the days the shop is open.
+
 ## Coming next
 
 1. Time clock: clock in and out of shifts and jobs, labor on work orders, hours report for payroll
-2. Weekly schedule board
-3. Invoices, payments (cash, check, card, account terms) and sales tax
+2. Invoices, payments (cash, check, card, account terms) and sales tax
 
 ## How it's built
 
@@ -40,4 +51,6 @@ Shop management for a diesel and fleet repair shop. It runs in a web browser on 
 - `config.js`: the Supabase project address and publishable key
 - `vendor/`: pinned copies of supabase-js, JsBarcode, html5-qrcode and PapaParse
 - Database and logins: Supabase (Postgres with row-level security). Employee logins are created by the `employees` Edge Function, so the service key never reaches a device.
+- `brand/`: logo and photo; `fonts/`: Barlow (SIL Open Font License); `vendor/icons.js`: Lucide icons (ISC)
+- `supabase/functions/employees`: the employee login function
 - Hosting: GitHub Pages from the `main` branch
