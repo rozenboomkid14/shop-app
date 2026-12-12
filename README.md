@@ -51,7 +51,7 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
   - Totals for parts, labor and the whole job.
 - **Time clock page:**
   - My time, for everyone.
-  - For admin and office: Who's in, Timesheets (fix or add shifts; changes are marked as edited, with who changed them) and Payroll hours.
+  - For admin and office only: Who's in, Timesheets (fix or add shifts; changes are marked as edited, with who changed them) and Payroll hours. Techs see only their own clock status and their own hours, everywhere in the app; the database enforces this.
 - **Payroll hours:**
   - Regular and overtime per person, with overtime counted per payroll week.
   - Flags shifts with no clock-out.
