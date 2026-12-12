@@ -260,7 +260,7 @@ function printLabels(list, showPrice) {
     : `@page{size:${size.w}in ${size.h}in;margin:0}#print-area .lbl{page-break-after:always;break-after:page}`;
   const labels = list.flatMap(l => Array.from({ length: Math.max(1, l.copies || 1) }, () => labelHtml(l, showPrice))).join('');
   $('#print-area').innerHTML = `<style>${page}
-    #print-area .lbl{width:${size.w}in;height:${size.h}in;padding:0.06in 0.09in;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:Barlow,Arial,sans-serif;color:#000}
+    #print-area .lbl{width:${size.w}in;height:${size.h}in;padding:0.06in 0.09in;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:Archivo,Arial,sans-serif;color:#000}
     #print-area .l-top{display:flex;justify-content:space-between;gap:6px;font-size:${size.h >= 1.25 ? 12 : 10}pt;line-height:1.1}
     #print-area .l-pn{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
     #print-area .l-desc{font-size:${size.h >= 1.25 ? 8 : 7}pt;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -592,7 +592,7 @@ async function loadLookups() {
   if (settings) state.settings = settings;
 }
 const NAV = () => [
-  ['home', 'Dashboard', 'dashboard'], ['schedule', 'Schedule', 'schedule'], ['workorders', 'Work orders', 'workorders'],
+  ['home', 'Dashboard', 'dashboard'], ['schedule', 'Schedule', 'schedule'], ['workorders', 'Work orders', 'workorders'], ['needs', 'Needs done', 'needs'],
   ...(isStaff() ? [['invoices', 'Invoices', 'invoices'], ['bills', 'Bills', 'bills'], ['orders', 'Parts orders', 'orders']] : []),
   ['time', 'Time clock', 'clock'], ['inventory', 'Inventory', 'inventory'], ['scan', 'Scan', 'scan'], ['customers', 'Customers', 'customers'],
   null,
@@ -623,6 +623,10 @@ function dropChannel() { if (state.channel) { sb.removeChannel(state.channel); s
 async function route() {
   if (!state.me) return;
   state.scanHandler = null;
+  if (document.body.classList.contains('tv') && !/^#?schedule$/.test(location.hash)) {
+    document.body.classList.remove('tv');
+    try { if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document)?.catch?.(() => {}); } catch { /* ignore */ }
+  }
   dropChannel();
   app.classList.remove('drawer');
   if (dlg.open) closeDialog();
@@ -660,7 +664,7 @@ function evChip(e) {
 /* ---------- Dashboard ---------- */
 async function viewHome(_, token) {
   const t = todayStr();
-  const [statuses, recent, events, unsched, low, status, jobs, office] = await Promise.all([
+  const [statuses, recent, events, unsched, low, status, jobs, office, chores] = await Promise.all([
     q(sb.from('work_orders').select('status').eq('kind', 'job').neq('status', 'invoiced').limit(5000)),
     q(sb.from('work_orders').select(WO_SEL).eq('kind', 'job').lte('scheduled_date', t).gte('scheduled_date', addDays(t, -13))),
     q(sb.from('schedule_events').select('*, customers(name)').lte('event_date', t).or(`end_date.gte.${t},and(end_date.is.null,event_date.eq.${t})`)),
@@ -669,8 +673,10 @@ async function viewHome(_, token) {
     loadRunning(),
     loadClock().then(startOptions),
     isStaff() ? officeNumbers() : Promise.resolve(null),
+    q(sb.from('shop_tasks').select('*').eq('status', 'open').limit(300)),
   ]);
   if (!live(token)) return;
+  chores.sort(taskSort);
   const todays = recent.filter(w => onDay(w, t));
   const counts = { open: 0, in_progress: 0, waiting_parts: 0, complete: 0 };
   for (const x of statuses) if (x.status in counts) counts[x.status]++;
@@ -702,6 +708,8 @@ async function viewHome(_, token) {
         ${rows.length ? rows.map(r => `<div class="line"><div class="who">${esc(r.name)}${r.id === state.me.id ? ' <span class="tag">You</span>' : ''}${r.s?.shift_since ? `<span class="who-status"><i></i>${r.s.work_order_id ? `On #${r.s.work_order_id}` : 'Clocked in'} since ${fmtClock(r.s.job_since || r.s.shift_since)}</span>` : ''}</div><div class="tks">${r.evs.map(evChip).join('')}${r.wos.map(w => ticket(w, t)).join('') || (r.evs.length ? '' : '<span class="muted">Nothing scheduled</span>')}</div></div>`).join('') : `<div class="empty">${icon('schedule')}<b>No one on the board yet</b>Turn on “Show on the schedule board” under Employees.</div>`}</section>
       <div>
         ${todo ? `<section class="panel"><div class="hd"><h2>Office</h2></div>${todo.length ? `<div class="todo">${todo.map(([g, h, txt]) => `<a href="${h}" data-go="${g}">${txt}</a>`).join('')}</div>` : '<p class="bd muted" style="margin:0">Nothing is waiting on the office.</p>'}</section>` : ''}
+        <section class="panel"><div class="hd"><h2>Needs done</h2><span class="muted">${chores.length || ''}</span><a class="btn quiet" href="#needs">${chores.length > 5 ? 'See all' : 'Open list'}</a></div>
+          ${chores.length ? `<div class="tasks" id="hchores">${chores.slice(0, 5).map(taskRow).join('')}</div>` : '<p class="bd muted" style="margin:0">Nothing on the list. Add chores and fixes on the Needs done page.</p>'}</section>
         <section class="panel"><div class="hd"><h2>Work orders</h2><a class="btn quiet" href="#new-wo">${icon('plus')}New</a></div><div class="bd">
           <div class="sbar" role="img" aria-label="Open work orders by status">${total ? Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `<span class="bar-seg st-${k}" style="flex:${n}"></span>`).join('') : ''}</div>
           <div class="legend">${Object.entries(counts).map(([k, n]) => `<a href="#workorders" data-status="${k}"><b>${n}</b>${st(k)}</a>`).join('')}</div></div></section>
@@ -726,6 +734,120 @@ async function viewHome(_, token) {
   $$('.tk', main).forEach(el => { el.onclick = () => { location.hash = 'wo-' + el.dataset.wo; }; });
   $$('tr[data-item]').forEach(tr => { tr.onclick = () => { location.hash = 'item-' + tr.dataset.item; }; });
   $$('.ev', main).forEach(el => { el.onclick = guard(async () => { const e = events.find(x => String(x.id) === el.dataset.ev); if (e) await eventDialog(e, route); }); });
+  const hc = $('#hchores'); if (hc) bindTasks(hc, chores, route);
+}
+
+/* ---------- Needs done: chores and fixes around the shop ---------- */
+const REPEAT = { none: 'Doesn’t repeat', daily: 'Every day', weekly: 'Every week', monthly: 'Every month' };
+const dueKey = tk => tk.due_date || '9999-12-31';
+const taskSort = (a, b) => (Number(b.urgent) - Number(a.urgent)) || dueKey(a).localeCompare(dueKey(b)) || a.id - b.id;
+function taskRow(tk) {
+  const t = todayStr(), done = tk.status === 'done';
+  const late = !done && tk.due_date && tk.due_date < t;
+  const meta = done
+    ? [`Done by ${esc(personName(tk.done_by) || 'someone')}${tk.done_at ? `, ${esc(fmtWhen(tk.done_at))}` : ''}`]
+    : [tk.urgent ? '<span class="tag urgent">Urgent</span>' : '',
+       tk.assigned_to ? `${icon('user')}${esc(personName(tk.assigned_to) || 'Former employee')}` : '',
+       tk.due_date ? `<span class="${late ? 'late' : ''}">${late ? 'Was due' : 'Due'} ${tk.due_date === t ? 'today' : esc(fmtDate(tk.due_date))}</span>` : '',
+       tk.repeat !== 'none' ? `${icon('repeat')}${REPEAT[tk.repeat]}` : ''].filter(Boolean);
+  return `<div class="task${done ? ' is-done' : ''}${tk.urgent && !done ? ' is-urgent' : ''}" data-task="${tk.id}">
+    <button class="tick" data-tick="${tk.id}" aria-label="${done ? 'Put back on the list' : 'Check off'}: ${esc(tk.title)}">${done ? icon('check') : ''}</button>
+    <button class="tb" data-open="${tk.id}"><b>${esc(tk.title)}</b>${tk.notes ? `<span class="tn">${esc(tk.notes)}</span>` : ''}${meta.length ? `<span class="tm">${meta.map(m => `<span>${m}</span>`).join('')}</span>` : ''}</button></div>`;
+}
+function bindTasks(box, list, after) {
+  $$('[data-tick]', box).forEach(b => {
+    b.onclick = guard(async () => {
+      const tk = list.find(x => x.id === Number(b.dataset.tick));
+      if (!tk || b.disabled) return;
+      b.disabled = true;
+      const done = tk.status !== 'done';
+      b.closest('.task').classList.toggle('is-done', done);
+      await q(sb.from('shop_tasks').update({ status: done ? 'done' : 'open' }).eq('id', tk.id));
+      ok(done ? (tk.repeat !== 'none' ? `Checked off. It’s back on the list for ${{ daily: 'tomorrow', weekly: 'next week', monthly: 'next month' }[tk.repeat]}.` : 'Checked off') : 'Back on the list');
+      await after();
+    });
+  });
+  $$('[data-open]', box).forEach(b => { b.onclick = () => { const tk = list.find(x => x.id === Number(b.dataset.open)); if (tk) taskDialog(tk, after); }; });
+}
+function taskDialog(tk, after) {
+  const isNew = !tk.id;
+  const cur = { title: '', notes: '', urgent: false, assigned_to: null, due_date: null, repeat: 'none', ...tk };
+  const canDelete = !isNew && (isStaff() || cur.created_by === state.me.id);
+  const people = state.people.filter(p => p.active || p.id === cur.assigned_to);
+  openDialog(isNew ? 'Add to Needs done' : 'Needs done', `<form id="tkf">
+    <div class="field"><label for="tk1">What needs done</label><input id="tk1" name="title" required value="${esc(cur.title)}" placeholder="Fix the bay 2 door" autocomplete="off"></div>
+    <div class="field"><label for="tk2">Details</label><textarea id="tk2" name="notes" placeholder="Where it is, what parts it needs, who to call">${esc(cur.notes || '')}</textarea></div>
+    <div class="grid3"><div class="field"><label for="tk3">Who</label><select id="tk3" name="assigned_to"><option value="">Anyone</option>${people.map(p => `<option value="${p.id}" ${p.id === cur.assigned_to ? 'selected' : ''}>${esc(p.full_name)}</option>`).join('')}</select></div>
+      <div class="field"><label for="tk4">Due</label><input id="tk4" name="due_date" type="date" value="${esc(cur.due_date || '')}"></div>
+      <div class="field"><label for="tk5">Repeats</label><select id="tk5" name="repeat">${Object.entries(REPEAT).map(([k, v]) => `<option value="${k}" ${k === cur.repeat ? 'selected' : ''}>${v}</option>`).join('')}</select></div></div>
+    <label class="check"><input type="checkbox" name="urgent" ${cur.urgent ? 'checked' : ''}>Urgent</label>
+    ${!isNew ? `<p class="muted small" style="margin:10px 0 0">Added by ${esc(personName(cur.created_by) || 'someone')}, ${esc(fmtWhen(cur.created_at))}${cur.status === 'done' ? `. Done by ${esc(personName(cur.done_by) || 'someone')}, ${esc(fmtWhen(cur.done_at))}` : ''}.</p>` : ''}
+    <div class="row" style="margin-top:14px"><button class="primary">${isNew ? 'Add to the list' : 'Save'}</button>
+      ${isNew ? '' : `<button type="button" id="tkdone">${cur.status === 'done' ? `${icon('undo')}Put back on the list` : `${icon('check')}Check off`}</button>`}
+      ${canDelete ? '<button type="button" class="quiet danger" id="tkdel">Delete</button>' : ''}</div></form>`);
+  $('#tkf', dlg).onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target, v = fd(f);
+    if (!v.title.trim()) return;
+    const row = { title: v.title.trim(), notes: blank(v.notes), assigned_to: blank(v.assigned_to), due_date: blank(v.due_date), repeat: v.repeat, urgent: f.urgent.checked };
+    if (row.repeat !== 'none' && !row.due_date) row.due_date = todayStr();
+    await busy(e.submitter, async () => {
+      if (isNew) await q(sb.from('shop_tasks').insert(row)); else await q(sb.from('shop_tasks').update(row).eq('id', cur.id));
+      closeDialog(); ok(isNew ? 'Added to Needs done' : 'Saved'); await after();
+    });
+  };
+  const db = $('#tkdone', dlg);
+  if (db) db.onclick = guard(async () => { await q(sb.from('shop_tasks').update({ status: cur.status === 'done' ? 'open' : 'done' }).eq('id', cur.id)); closeDialog(); ok(cur.status === 'done' ? 'Back on the list' : 'Checked off'); await after(); });
+  const dd = $('#tkdel', dlg);
+  if (dd) dd.onclick = guard(async () => { if (!await confirmBox('Delete', `Delete “${cur.title}” from the list? To mark it finished, check it off instead.`, 'Delete', true)) return; await q(sb.from('shop_tasks').delete().eq('id', cur.id)); ok('Deleted'); await after(); });
+  if (isNew && finePointer()) $('#tk1', dlg).focus();
+}
+async function viewNeeds(_, token) {
+  let tab = store.get('needsTab', 'open');
+  if (!['open', 'mine', 'done'].includes(tab)) tab = 'open';
+  main.innerHTML = `${ph('Needs done', 'Chores and fixes around the shop. Anyone can add to the list and check things off.')}
+    <form id="nqf" class="quickadd"><input id="nqt" placeholder="What needs done? Like “Fix the bay 2 door”" autocomplete="off" enterkeyhint="done" aria-label="What needs done">
+      <label class="check"><input type="checkbox" id="nqu">Urgent</label><button class="primary">${icon('plus')}Add</button><button type="button" id="nqmore">More details</button></form>
+    <div class="tabs" id="ntabs"></div>
+    <section class="panel" id="nlist">${skel()}</section>`;
+  let open = [], done = [];
+  const draw = () => {
+    const mine = open.filter(x => x.assigned_to === state.me.id);
+    $('#ntabs').innerHTML = [['open', 'To do', open.length], ['mine', 'Mine', mine.length], ['done', 'Done', null]].map(([k, v, n]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${v}${n ? ` <b>${n}</b>` : ''}</button>`).join('');
+    $$('#ntabs button').forEach(b => { b.onclick = () => { tab = b.dataset.t; store.set('needsTab', tab); draw(); }; });
+    const list = tab === 'done' ? done : tab === 'mine' ? mine : open;
+    const box = $('#nlist');
+    box.innerHTML = list.length ? `<div class="tasks">${list.map(taskRow).join('')}</div>${tab === 'done' ? '<div class="ft">The last 100 things checked off. Tap the check to put one back on the list.</div>' : ''}`
+      : `<div class="empty">${icon('needs')}<b>${tab === 'done' ? 'Nothing checked off yet' : tab === 'mine' ? 'Nothing on the list is yours' : 'Nothing needs done'}</b>${tab === 'open' ? 'Type a chore or a fix above and press Add.' : ''}</div>`;
+    bindTasks(box, list, load);
+  };
+  const load = async () => {
+    const [o, d] = await Promise.all([
+      q(sb.from('shop_tasks').select('*').eq('status', 'open').limit(500)),
+      q(sb.from('shop_tasks').select('*').eq('status', 'done').order('done_at', { ascending: false }).limit(100)),
+    ]);
+    if (!live(token)) return;
+    open = o.sort(taskSort); done = d;
+    draw();
+  };
+  $('#nqf').onsubmit = async e => {
+    e.preventDefault();
+    const inp = $('#nqt'), title = inp.value.trim();
+    if (!title) { inp.focus(); return; }
+    await busy(e.submitter, async () => {
+      await q(sb.from('shop_tasks').insert({ title, urgent: $('#nqu').checked }));
+      inp.value = ''; $('#nqu').checked = false;
+      ok('Added to Needs done');
+      if (tab === 'done') { tab = 'open'; store.set('needsTab', tab); }
+      await load();
+    });
+  };
+  $('#nqmore').onclick = () => { taskDialog({ title: $('#nqt').value.trim(), urgent: $('#nqu').checked }, async () => { $('#nqt').value = ''; $('#nqu').checked = false; await load(); }); };
+  await load();
+  let kick = 0;
+  state.channel = sb.channel('needs-' + Math.random().toString(36).slice(2))
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'shop_tasks' }, () => { clearTimeout(kick); kick = setTimeout(() => { if (!dlg.open && live(token)) load().catch(() => {}); }, 500); })
+    .subscribe();
 }
 
 /* ---------- Schedule ---------- */
@@ -733,10 +855,14 @@ async function viewSchedule(_, token) {
   if (!state.week) state.week = mondayOf(todayStr());
   let data = null;
   const mode = () => store.get('schedMode', window.innerWidth < 760 ? 'list' : 'board');
-  main.innerHTML = `${ph('Schedule', '<span id="wk"></span>', `
+  const who = () => store.get('schedWho', isStaff() ? 'all' : 'me');
+  main.innerHTML = `<div class="shead">${ph('Schedule', '<span id="wk"></span>', `<button id="addev">${icon('plus')}Add to schedule</button><a class="btn primary" href="#new-wo">${icon('plus')}New work order</a>`)}
+    <div class="toolbar" id="stool"><span class="tvclock" id="tvclock"></span>
       <span class="seg"><button class="icon-only" id="prev" aria-label="Previous week">${icon('left')}</button><button id="thisw">This week</button><button class="icon-only" id="next" aria-label="Next week">${icon('right')}</button></span>
+      <span class="grow"></span>
+      <span class="seg" id="swho"><button data-w="all">${icon('users')}Everyone</button><button data-w="me">${icon('user')}Just me</button></span>
       <span class="seg" id="smode"><button data-m="board">${icon('board')}Board</button><button data-m="list">${icon('list')}List</button></span>
-      <button id="addev">${icon('plus')}Add to schedule</button><a class="btn primary" href="#new-wo">${icon('plus')}New work order</a>`)}
+      <button id="sfull" aria-label="Full screen">${icon('fullscreen')}<span>Full screen</span></button></div></div>
     <div id="sched">${skel(6)}</div>`;
   const load = async () => {
     const week = state.week, end = addDays(week, 6);
@@ -758,6 +884,7 @@ async function viewSchedule(_, token) {
     return out;
   };
   const rowsFor = () => {
+    if (who() === 'me') return [{ key: state.me.id, name: state.me.full_name }];
     const ppl = state.people.filter(p => p.active && p.on_schedule);
     for (const w of data.wos) if (w.assigned_to && !ppl.some(p => p.id === w.assigned_to)) { const p = state.people.find(x => x.id === w.assigned_to); if (p) ppl.push(p); }
     return [...ppl.map(p => ({ key: p.id, name: p.full_name })), { key: '', name: 'Unassigned' }];
@@ -768,15 +895,17 @@ async function viewSchedule(_, token) {
     const openDays = ds.filter(d => state.settings.work_days.includes(isoDow(d))).length;
     $('#wk').textContent = `${fmtDay(data.week, { month: 'long', day: 'numeric' })} to ${fmtDay(addDays(data.week, 6), { month: 'long', day: 'numeric', year: 'numeric' })}`;
     $$('#smode button').forEach(b => b.classList.toggle('on', b.dataset.m === mode()));
-    const tray = `<aside class="panel tray" data-drop data-tray="1"><div class="hd"><h2>Not scheduled</h2><span class="muted">${data.unsched.length}</span></div><div class="bd">${data.unsched.length ? data.unsched.map(w => ticket(w, null, true)).join('') : '<p class="muted small" style="margin:0">Drag a job here to take it off the schedule.</p>'}</div></aside>`;
+    $$('#swho button').forEach(b => b.classList.toggle('on', b.dataset.w === who()));
+    const solo = who() === 'me';
+    const tray = solo ? '' : `<aside class="panel tray" data-drop data-tray="1"><div class="hd"><h2>Not scheduled</h2><span class="muted">${data.unsched.length}</span></div><div class="bd">${data.unsched.length ? data.unsched.map(w => ticket(w, null, true)).join('') : '<p class="muted small" style="margin:0">Drag a job here to take it off the schedule.</p>'}</div></aside>`;
     if (mode() === 'list') {
-      $('#sched').innerHTML = `<div class="sched">${tray}<div>${ds.map(d => {
+      $('#sched').innerHTML = `<div class="sched${solo ? ' solo' : ''}">${tray}<div>${ds.map(d => {
         const evs = data.events.filter(e => evOnDay(e, d));
         const shop = evs.filter(e => !e.tech_id);
         const lines = rows.map(r => ({ r, wos: data.wos.filter(w => onDay(w, d) && (w.assigned_to || '') === r.key), evs: evs.filter(e => e.tech_id && e.tech_id === r.key) })).filter(x => x.wos.length || x.evs.length);
         return `<section class="panel day${d === t ? ' is-today' : ''}"><div class="hd"><h2>${esc(fmtDay(d, { weekday: 'long', month: 'short', day: 'numeric' }))}</h2><button class="quiet" data-addday="${d}">${icon('plus')}Add</button></div>
           ${shop.length ? `<div class="bd" style="padding-bottom:4px">${shop.map(evChip).join('')}</div>` : ''}
-          ${lines.length ? lines.map(x => `<div class="line"><div class="who">${esc(x.r.name)}</div><div class="tks">${x.evs.map(evChip).join('')}${x.wos.map(w => ticket(w, d)).join('')}</div></div>`).join('') : (shop.length ? '' : '<p class="empty" style="padding:16px">Nothing scheduled</p>')}</section>`;
+          ${lines.length ? lines.map(x => `<div class="line"><div class="who">${esc(x.r.name)}</div><div class="tks">${x.evs.map(evChip).join('')}${x.wos.map(w => ticket(w, d)).join('')}</div></div>`).join('') : (shop.length ? '' : `<p class="empty" style="padding:16px">${solo ? 'Nothing scheduled for you' : 'Nothing scheduled'}</p>`)}</section>`;
       }).join('')}</div></div>`;
     } else {
       const head = `<div class="corner"></div>` + ds.map(d => {
@@ -795,7 +924,7 @@ async function viewSchedule(_, token) {
             ${r.key && l ? `<div class="load${l > cap ? ' over' : l >= cap * 0.85 ? ' full' : ''}" title="${qf(r2(l))} of ${qf(cap)} hours"><i style="width:${Math.min(100, l / cap * 100)}%"></i></div>` : ''}</div>`;
         }).join('');
       }).join('');
-      $('#sched').innerHTML = `<div class="sched">${tray}<div class="board" id="board"><div class="bgrid" style="--n:${ds.length}">${head}${shopRow}${body}</div></div></div>`;
+      $('#sched').innerHTML = `<div class="sched${solo ? ' solo' : ''}">${tray}<div class="board" id="board"><div class="bgrid" style="--n:${ds.length}">${head}${shopRow}${body}</div></div></div>`;
     }
     bind();
   };
@@ -847,6 +976,39 @@ async function viewSchedule(_, token) {
   $('#next').onclick = () => { state.week = addDays(state.week, 7); load().catch(fail); };
   $('#thisw').onclick = () => { state.week = mondayOf(todayStr()); load().catch(fail); };
   $$('#smode button').forEach(b => { b.onclick = () => { store.set('schedMode', b.dataset.m); render(); }; });
+  $$('#swho button').forEach(b => { b.onclick = () => { store.set('schedWho', b.dataset.w); render(); }; });
+  // Full screen: just the board, big enough for a TV or an iPad on the wall
+  const fullBtn = $('#sfull');
+  const setFull = on => {
+    document.body.classList.toggle('tv', on);
+    fullBtn.innerHTML = on ? `${icon('exitfull')}<span>Exit full screen</span>` : `${icon('fullscreen')}<span>Full screen</span>`;
+    fullBtn.setAttribute('aria-label', on ? 'Exit full screen' : 'Full screen');
+    const el = document.documentElement, inFs = document.fullscreenElement || document.webkitFullscreenElement;
+    try {
+      if (on && !inFs) (el.requestFullscreen || el.webkitRequestFullscreen)?.call(el)?.catch?.(() => {});
+      if (!on && inFs) (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {});
+    } catch { /* this browser can't go full screen; the board still fills the window */ }
+    if (data) render();
+  };
+  fullBtn.onclick = () => setFull(!document.body.classList.contains('tv'));
+  const fsOff = () => { if (!(document.fullscreenElement || document.webkitFullscreenElement) && document.body.classList.contains('tv')) setFull(false); };
+  document.onfullscreenchange = document.onwebkitfullscreenchange = fsOff;
+  const tick = () => {
+    if (!live(token)) { clearInterval(state.tvTimer); return; }
+    $('#tvclock').textContent = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  };
+  clearInterval(state.tvTimer);
+  let lastLoad = Date.now();
+  state.tvTimer = setInterval(() => {
+    tick();
+    // On a wall screen, keep the week current and refresh every 5 minutes in case live updates dropped
+    if (document.body.classList.contains('tv') && !state.dragging && !dlg.open && Date.now() - lastLoad > 300000) {
+      lastLoad = Date.now();
+      state.week = mondayOf(todayStr());
+      load().catch(() => {});
+    }
+  }, 20000);
+  tick();
   $('#addev').onclick = () => eventDialog({ kind: 'appointment', event_date: data && todayStr() < data.week ? data.week : todayStr() }, load);
   await load();
   // Live updates: when someone moves a job on another iPad, this board follows.
@@ -1667,7 +1829,7 @@ function printWO(wo, parts, labor = []) {
   const ltotal = labor.reduce((s, l) => s + r2(l.hours * l.rate), 0);
   const tx = taxOf(parts, labor, wo.customers.tax_exempt);
   const isEst = wo.kind === 'estimate' || wo.kind === 'declined';
-  $('#print-area').innerHTML = `<style>@page{size:letter;margin:0.5in}#print-area{font:11pt/1.4 Barlow,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin-top:12px}#print-area th,#print-area td{border-bottom:1px solid #999;padding:4px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 20pt/1.1 "Barlow Semi Condensed",Arial,sans-serif;margin:0}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start}#print-area img{width:2.4in;height:auto}</style>
+  $('#print-area').innerHTML = `<style>@page{size:letter;margin:0.5in}#print-area{font:11pt/1.4 Archivo,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin-top:12px}#print-area th,#print-area td{border-bottom:1px solid #999;padding:4px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 20pt/1.1 "Archivo Cond",Arial,sans-serif;margin:0}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start}#print-area img{width:2.4in;height:auto}</style>
     <div class="hdr"><img src="brand/logo.png" alt="${esc(state.settings.shop_name)}"><div style="text-align:right"><h1>${woWord(wo)} #${wo.id}</h1>${isEst ? '' : esc(STATUS[wo.status]) + '<br>'}${fmtDate((wo.created_at || '').slice(0, 10))}${state.settings.shop_phone ? `<br>${esc(state.settings.shop_phone)}` : ''}</div></div>
     <p><b>${esc(wo.customers.name)}</b><br>${esc(wo.customers.phone || '')}</p>
     <p>${esc(unitLabel(wo.units))}${wo.units?.vin ? `<br>VIN ${esc(wo.units.vin)}` : ''}${wo.mileage ? `<br>${qf(wo.mileage)} miles` : ''}${wo.engine_hours ? `<br>${qf(wo.engine_hours)} engine hours` : ''}${wo.po_number ? `<br>PO ${esc(wo.po_number)}` : ''}</p>
@@ -2770,7 +2932,7 @@ const TIME = {
     };
     const pp = $('#pprint', pane);
     if (pp) pp.onclick = () => {
-      $('#print-area').innerHTML = `<style>@page{size:letter;margin:0.5in}#print-area{font:10.5pt/1.35 Barlow,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin:8px 0 18px}#print-area th,#print-area td{border-bottom:1px solid #aaa;padding:3px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 18pt/1.1 "Barlow Semi Condensed",Arial,sans-serif;margin:0 0 2px}#print-area img{width:2in;float:right}</style>
+      $('#print-area').innerHTML = `<style>@page{size:letter;margin:0.5in}#print-area{font:10.5pt/1.35 Archivo,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin:8px 0 18px}#print-area th,#print-area td{border-bottom:1px solid #aaa;padding:3px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 18pt/1.1 "Archivo Cond",Arial,sans-serif;margin:0 0 2px}#print-area img{width:2in;float:right}</style>
         <img src="brand/logo.png" alt=""><h1>Hours, ${esc(rangeText)}</h1><p>${esc(state.settings.shop_name)}. Overtime after ${qf(state.settings.ot_after || 40)} hours a week.</p>
         <table><thead><tr><th>Employee</th><th class="r">Regular</th><th class="r">Overtime</th><th class="r">Total</th></tr></thead><tbody>${list.map(e => `<tr><td>${esc(e.name)}</td><td class="r">${h2(e.reg)}</td><td class="r">${h2(e.ot)}</td><td class="r">${h2(e.reg + e.ot)}</td></tr>`).join('')}<tr><td><b>Everyone</b></td><td class="r"><b>${h2(T.reg)}</b></td><td class="r"><b>${h2(T.ot)}</b></td><td class="r"><b>${h2(T.reg + T.ot)}</b></td></tr></tbody></table>
         <table><thead><tr><th>Employee</th><th>Date</th><th>In</th><th>Out</th><th class="r">Hours</th><th>Note</th></tr></thead><tbody>${detail.map(d => `<tr><td>${esc(d[0])}</td><td>${esc(fmtDate(d[1]))}</td><td>${esc(d[2])}</td><td>${esc(d[3])}</td><td class="r">${esc(d[4])}</td><td>${esc(d[5])}</td></tr>`).join('')}</tbody></table>`;
@@ -2791,14 +2953,14 @@ async function officeNumbers() {
 }
 
 /* ---------- printing ---------- */
-const PRINT_CSS = `@page{size:letter;margin:0.5in}#print-area{font:10.5pt/1.4 Barlow,Arial,sans-serif;color:#000}
+const PRINT_CSS = `@page{size:letter;margin:0.5in}#print-area{font:10.5pt/1.4 Archivo,Arial,sans-serif;color:#000}
   #print-area table{width:100%;border-collapse:collapse;margin-top:14px}#print-area th,#print-area td{border-bottom:1px solid #aaa;padding:4px 6px;text-align:left;vertical-align:top;background:none}
   #print-area th{border-bottom:1.5px solid #000;font-weight:700}#print-area .r{text-align:right}#print-area .sec td{font-weight:700;border-bottom:1px solid #000;padding-top:10px}
-  #print-area h1{font:700 22pt/1.1 "Barlow Semi Condensed",Arial,sans-serif;margin:0 0 4px}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start;gap:24px}
+  #print-area h1{font:700 22pt/1.1 "Archivo Cond",Arial,sans-serif;margin:0 0 4px}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start;gap:24px}
   #print-area .hdr img{width:2.3in;height:auto}#print-area .two{display:flex;gap:28px;margin-top:20px}#print-area .two>div{flex:1}
-  #print-area h3{font:700 9pt/1.2 Barlow,Arial,sans-serif;color:#444;margin:0 0 3px}#print-area .tot{width:3.1in;margin:12px 0 0 auto}
+  #print-area h3{font:700 9pt/1.2 Archivo,Arial,sans-serif;color:#444;margin:0 0 3px}#print-area .tot{width:3.1in;margin:12px 0 0 auto}
   #print-area .tot div{display:flex;justify-content:space-between;padding:2px 0}#print-area .tot .big{font-size:13pt;font-weight:700;border-top:1.5px solid #000;padding-top:5px;margin-top:4px}
-  #print-area .note{margin-top:24px;font-size:9.5pt;color:#222;white-space:pre-line}#print-area .void{font:700 16pt/1 Barlow,Arial,sans-serif;color:#B8070C;border:2px solid #B8070C;padding:4px 10px;display:inline-block;margin-top:8px}`;
+  #print-area .note{margin-top:24px;font-size:9.5pt;color:#222;white-space:pre-line}#print-area .void{font:700 16pt/1 Archivo,Arial,sans-serif;color:#B8070C;border:2px solid #B8070C;padding:4px 10px;display:inline-block;margin-top:8px}`;
 function printHtml(html) {
   $('#print-area').innerHTML = `<style>${PRINT_CSS}</style>${html}`;
   setTimeout(() => window.print(), 300);
@@ -3886,7 +4048,7 @@ function downloadBlob(name, blob) {
 }
 const EXPORT = [['customers', 'id'], ['units', 'id'], ['vendors', 'id'], ['items', 'id'], ['item_costs', 'item_id'], ['item_barcodes', 'barcode'], ['inventory_txns', 'id'],
   ['work_orders', 'id'], ['wo_parts', 'id'], ['wo_labor', 'id'], ['wo_photos', 'id'], ['invoices', 'id'], ['invoice_lines', 'id'], ['payments', 'id'],
-  ['special_orders', 'id'], ['purchase_orders', 'id'], ['po_lines', 'id'], ['vendor_bills', 'id'], ['vendor_payments', 'id'], ['job_templates', 'id'], ['job_template_parts', 'id'], ['job_template_labor', 'id'], ['time_punches', 'id'], ['job_time', 'id'], ['schedule_events', 'id'], ['profiles', 'id'], ['shop_settings', 'id']];
+  ['special_orders', 'id'], ['purchase_orders', 'id'], ['po_lines', 'id'], ['vendor_bills', 'id'], ['vendor_payments', 'id'], ['job_templates', 'id'], ['job_template_parts', 'id'], ['job_template_labor', 'id'], ['shop_tasks', 'id'], ['time_punches', 'id'], ['job_time', 'id'], ['schedule_events', 'id'], ['profiles', 'id'], ['shop_settings', 'id']];
 function toCsv(rows) {
   if (!rows.length) return '';
   const keys = [...new Set(rows.flatMap(r => Object.keys(r)))];
@@ -4194,7 +4356,7 @@ function printTestCheck() {
 }
 
 const ROUTES = { home: viewHome, time: viewTime, schedule: viewSchedule, scan: viewScan, inventory: viewInventory, item: viewItem, 'new-item': viewNewItem, workorders: viewWorkOrders, wo: viewWO, 'new-wo': viewNewWO, customers: viewCustomers, customer: viewCustomer, employees: viewEmployees, import: viewImport, account: viewAccount,
-  'new-est': (id, token) => viewNewWO(id, token, 'estimate'), jobs: viewJobs, job: viewJob, invoices: viewInvoices, invoice: viewInvoice, bills: viewBills, orders: viewOrders, po: viewPO, reports: viewReports };
+  'new-est': (id, token) => viewNewWO(id, token, 'estimate'), needs: viewNeeds, jobs: viewJobs, job: viewJob, invoices: viewInvoices, invoice: viewInvoice, bills: viewBills, orders: viewOrders, po: viewPO, reports: viewReports };
 
 /* ---------- start ---------- */
 sb.auth.onAuthStateChange(event => { if (event === 'SIGNED_OUT' && state.me) showLogin(); });

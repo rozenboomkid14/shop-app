@@ -93,13 +93,19 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
 - **Reports tabs:** Sales tax (gross, tax-exempt, non-taxable and taxable sales, tax collected, by month or quarter, print and CSV) and For the accountant (money in and out by month, plus a zip of every invoice, payment, vendor bill and check in the dates).
 - **Weekly backups:** every Sunday at 2 a.m. Iowa time a database job calls the `backup` Edge Function, which saves a zip of every table in the private `backups` storage bucket and keeps the last 12. Admins can download them or back up now under Account. "Set up Google Drive copies" gives a Google Apps Script that pulls a copy into Drive every Sunday. The key it uses is kept in the database vault, never in this repository.
 
+## Phase 6: shop floor
+
+- **Schedule:** "Just me" shows only your own row (techs start there; the office starts on Everyone). Full screen hides the menus and shows just the board with a clock, for a TV or an iPad on the wall. It refreshes itself and moves to the new week on Monday.
+- **Needs done:** a list of chores and fixes around the shop. Anyone can add to it and check things off; urgent items and anything past due show first. Items can be given to someone, have a due date, and repeat every day, week or month (checking one off puts the next one on the list). Only the office or the person who added an item can delete it. The top five show on the dashboard.
+- **Look:** Archivo type throughout (narrow for headings and buttons, regular for reading), buttons with a firmer edge, and a one-row schedule toolbar.
+
 ## How it's built
 
 - `index.html`, `app.js`: the whole app, plain JavaScript with no build step
 - `config.js`: the Supabase project address and publishable key
 - `vendor/`: pinned copies of supabase-js, JsBarcode, html5-qrcode and PapaParse
 - Database and logins: Supabase (Postgres with row-level security). Employee logins are created by the `employees` Edge Function, so the service key never reaches a device.
-- `brand/`: logo and photo; `fonts/`: Barlow (SIL Open Font License); `vendor/icons.js`: Lucide icons (ISC)
+- `brand/`: logo and photo; `fonts/`: Archivo (SIL Open Font License); `vendor/icons.js`: Lucide icons (ISC)
 - `supabase/functions/employees`: the employee login function
 - `supabase/functions/backup`: the weekly backup function
 - Hosting: GitHub Pages from the `main` branch
