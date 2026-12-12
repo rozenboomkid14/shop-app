@@ -40,10 +40,33 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
   - Phones get a list view.
 - **Shop settings** (admin): hours per day and the days the shop is open.
 
+## Phase 3: time clock and labor
+
+- **Clocking in and out:** each person clocks in and out from the dashboard or the Time clock page. The server records the time, so nobody can type one in.
+- **Job clock:** each person can run a job clock on a work order. Starting one clocks them in, switching jobs stops the last one, and clocking out stops it. A job moves to In progress when the clock starts.
+- **Labor on work orders:**
+  - Time on the job clock per tech, live.
+  - Billed labor lines with hours and rate, using the shop rate by default.
+  - "Bill clock time" fills in the unbilled hours.
+  - Totals for parts, labor and the whole job.
+- **Time clock page:**
+  - My time, for everyone.
+  - For admin and office: Who's in, Timesheets (fix or add shifts; changes are marked as edited, with who changed them) and Payroll hours.
+- **Payroll hours:**
+  - Regular and overtime per person, with overtime counted per payroll week.
+  - Flags shifts with no clock-out.
+  - Download as CSV for the accountant, or print.
+- **Shop settings:** labor rate, the day the payroll week starts, and the overtime threshold.
+- **Polish:**
+  - Pages swap in place with a progress line instead of blanking.
+  - Loading placeholders.
+  - Dialogs slide up as sheets on phones.
+  - Press / to jump to search.
+  - The dashboard and board show who is on which job.
+
 ## Coming next
 
-1. Time clock: clock in and out of shifts and jobs, labor on work orders, hours report for payroll
-2. Invoices, payments (cash, check, card, account terms) and sales tax
+1. Invoices, payments (cash, check, card, account terms) and sales tax
 
 ## How it's built
 

@@ -59,13 +59,23 @@ const EVK = { appointment: 'Appointment', time_off: 'Time off', note: 'Note' };
 const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const WO_SEL = 'id, status, scheduled_date, sched_days, est_hours, assigned_to, complaint, customers(name), units(unit_number, year, make, model)';
 
-const state = { me: null, people: [], vendors: [], settings: { shop_name: CFG.shopName, day_hours: 8, work_days: [1, 2, 3, 4, 5] }, pendingScan: null, pendingBarcode: null, scanHandler: null, channel: null, dragging: false, week: null, newWo: null };
+const state = { me: null, people: [], vendors: [], settings: { shop_name: CFG.shopName, day_hours: 8, work_days: [1, 2, 3, 4, 5] }, pendingScan: null, pendingBarcode: null, scanHandler: null, channel: null, dragging: false, week: null, newWo: null, clock: { shift: null, job: null }, running: new Set(), sheetWeek: null, sheetEmp: null };
 const isStaff = () => !!state.me && ['admin', 'office'].includes(state.me.role);
 const isAdmin = () => state.me?.role === 'admin';
 const personName = id => state.people.find(p => p.id === id)?.full_name || '';
 const unitLabel = u => u ? [u.unit_number ? `Unit ${u.unit_number}` : '', [u.year, u.make, u.model].filter(Boolean).join(' ')].filter(Boolean).join(', ') : '';
 const st = s => `<span class="st st-${esc(s)}"><i></i>${esc(STATUS[s] || s)}</span>`;
 const hrs = n => n ? `${qf(n)} h` : '';
+const fmtDur = ms => { const m = Math.max(0, Math.floor(ms / 60000)); const h = Math.floor(m / 60); return h ? `${h} h ${pad(m % 60)} m` : `${m} m`; };
+const fmtClock = s => s ? new Date(s).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
+const since = s => `<span data-since="${esc(s)}">${fmtDur(Date.now() - new Date(s))}</span>`;
+const skel = (n = 4) => `<div class="skel" aria-hidden="true">${'<i></i>'.repeat(n)}</div>`;
+const h2 = n => (Math.round((Number(n) || 0) * 100) / 100).toFixed(2);
+const isoStart = day => pdate(day).toISOString();
+const localInput = s => { if (!s) return ''; const d = new Date(s); return `${ymd(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const weekStartOf = day => addDays(day, -((isoDow(day) - (Number(state.settings.week_start) || 1) + 7) % 7));
+const woTotal = w => (w.wo_parts || []).reduce((s, p) => s + p.qty * p.unit_price, 0) + (w.wo_labor || []).reduce((s, l) => s + l.hours * l.rate, 0);
+setInterval(() => { for (const el of document.querySelectorAll('[data-since]')) el.textContent = fmtDur(Date.now() - new Date(el.dataset.since)); }, 20000);
 
 function friendly(err) {
   const m = err?.message || String(err);
@@ -76,6 +86,8 @@ function friendly(err) {
   if (/row-level security|permission denied/i.test(m)) return 'Your login doesn’t have permission to do that.';
   if (/Failed to fetch|NetworkError|Load failed|FunctionsFetchError/i.test(m)) return 'Can’t reach the server. Check the internet connection.';
   if (/banned/i.test(m)) return 'This login is turned off. Ask the shop admin.';
+  if (/time_punches_one_open/i.test(m)) return 'This person already has an open shift. Give it a clock-out time first.';
+  if (/time_punches_check|job_time_check/i.test(m)) return 'Clock out has to be after clock in.';
   return m;
 }
 function toast(msg, kind = '') {
@@ -181,6 +193,7 @@ function cameraScan() {
     const t = e.target;
     if (!state.me || dlg.open) return;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    if (e.key === '/' && !buf) { const s = $('main [data-search]'); if (s) { e.preventDefault(); s.focus(); s.select(); return; } }
     const now = performance.now();
     if (now - last > 100) buf = '';
     last = now;
@@ -403,6 +416,54 @@ const pricingFields = (cost, retail, markup) => `<div class="grid2">
   <div class="field"><label for="pg">Margin %</label><input id="pg" name="margin" inputmode="decimal"></div></div>
   <p class="muted small" style="margin:0">Change any one and the others follow. Markup is figured on cost, margin on the selling price.</p>`;
 
+/* ---------- time clock ---------- */
+async function loadClock() {
+  if (!state.me) return;
+  const [s, j] = await Promise.all([
+    q(sb.from('time_punches').select('id, clock_in').eq('employee_id', state.me.id).is('clock_out', null).maybeSingle()),
+    q(sb.from('job_time').select('id, started_at, work_order_id, work_orders(id, customers(name), units(unit_number, year, make, model))').eq('employee_id', state.me.id).is('ended_at', null).maybeSingle()),
+  ]);
+  state.clock = { shift: s, job: j };
+  renderChip();
+}
+function renderChip() {
+  const s = state.clock.shift;
+  const html = s ? `<a class="chip on" href="#time"><i></i><span>On the clock</span> ${since(s.clock_in)}</a>` : '<a class="chip" href="#time"><i></i><span>Off the clock</span></a>';
+  $('#clockchip').innerHTML = html;
+  $('#clock2').innerHTML = html;
+}
+async function clockDo(kind, woId) {
+  const fn = { in: 'clock_in', out: 'clock_out', start: 'start_job', stop: 'stop_job' }[kind];
+  await q(sb.rpc(fn, kind === 'start' ? { p_work_order_id: woId } : {}));
+  await loadClock();
+  ok({ in: 'Clocked in', out: 'Clocked out', start: `Job clock running on #${woId}`, stop: 'Job clock stopped' }[kind]);
+}
+async function startOptions() {
+  const wos = await q(sb.from('work_orders').select('id, scheduled_date, assigned_to, customers(name), units(unit_number, year, make, model)').in('status', OPEN).order('id', { ascending: false }).limit(150));
+  const t = todayStr(), cur = state.clock.job?.work_order_id;
+  const mine = w => w.assigned_to === state.me.id && w.scheduled_date && w.scheduled_date <= t;
+  return wos.filter(w => w.id !== cur).sort((a, b) => Number(mine(b)) - Number(mine(a)))
+    .map(w => ({ id: w.id, label: `#${w.id} ${w.customers?.name || ''}${w.units ? ', ' + unitLabel(w.units) : ''}${mine(w) ? ' (yours today)' : ''}` }));
+}
+function clockCard(jobs = []) {
+  const { shift, job } = state.clock;
+  return `<section class="panel clock"><div class="state">
+    ${shift ? `<div class="big"><i class="dot"></i>On the clock ${since(shift.clock_in)}</div><p class="muted">Clocked in at ${fmtClock(shift.clock_in)}</p>` : '<div class="big"><i class="dot off"></i>Off the clock</div><p class="muted">Clock in when you start your day. Starting a job clock clocks you in too.</p>'}
+    ${job ? `<p class="onjob">${icon('wrench')}<span>On <a href="#wo-${job.work_order_id}">#${job.work_order_id} ${esc(job.work_orders?.customers?.name || '')}</a> for ${since(job.started_at)}</span></p>` : ''}</div>
+    <div class="cacts">${shift ? `${job ? '<button class="btn-stop" data-c="stop">Stop job clock</button>' : ''}<button data-c="out">${icon('clock')}Clock out</button>` : `<button class="btn-go" data-c="in">${icon('clock')}Clock in</button>`}</div>
+    ${jobs.length ? `<form class="startjob" data-c-form><label for="sj">${job ? 'Switch to another job' : 'Start a job clock'}</label><div class="row" style="flex-wrap:nowrap"><select id="sj">${jobs.map(o => `<option value="${o.id}">${esc(o.label)}</option>`).join('')}</select><button class="primary">Start</button></div></form>` : ''}</section>`;
+}
+function bindClock(root, after) {
+  $$('[data-c]', root).forEach(b => { b.onclick = guard(async () => { b.disabled = true; try { await clockDo(b.dataset.c); await after(); } finally { b.disabled = false; } }); });
+  const f = $('[data-c-form]', root);
+  if (f) f.onsubmit = guard(async e => { e.preventDefault(); await clockDo('start', Number($('#sj', f).value)); await after(); });
+}
+async function loadRunning() {
+  const rows = await q(sb.rpc('shop_status'));
+  state.running = new Set(rows.filter(r => r.work_order_id).map(r => r.work_order_id));
+  return rows;
+}
+
 /* ---------- sign in ---------- */
 async function showLogin(msg = '') {
   state.me = null;
@@ -465,7 +526,7 @@ async function enter(session) {
     return showLogin('This login isn’t set up as an active employee. Ask the shop admin.');
   }
   state.me = me;
-  await loadLookups();
+  await Promise.all([loadLookups(), loadClock()]);
   renderShell();
   route();
 }
@@ -481,7 +542,7 @@ async function loadLookups() {
 }
 const NAV = () => [
   ['home', 'Dashboard', 'dashboard'], ['schedule', 'Schedule', 'schedule'], ['workorders', 'Work orders', 'workorders'],
-  ['inventory', 'Inventory', 'inventory'], ['scan', 'Scan', 'scan'], ['customers', 'Customers', 'customers'],
+  ['time', 'Time clock', 'clock'], ['inventory', 'Inventory', 'inventory'], ['scan', 'Scan', 'scan'], ['customers', 'Customers', 'customers'],
   null,
   ...(isAdmin() ? [['employees', 'Employees', 'employees']] : []),
   ...(isStaff() ? [['import', 'Import', 'import']] : []),
@@ -493,6 +554,7 @@ function renderShell() {
   $('#nav').innerHTML = NAV().map(n => n ? `<a href="#${n[0]}" data-r="${n[0]}">${icon(n[2])}${n[1]}</a>` : '<hr>').join('');
   $('#me').innerHTML = `<b>${esc(state.me.full_name)}</b><span>${esc(ROLE[state.me.role])}</span>`;
   $('#who2').textContent = state.me.full_name;
+  renderChip();
   $('#tabbar').innerHTML = [['home', 'Dashboard', 'dashboard'], ['schedule', 'Schedule', 'schedule'], ['workorders', 'Jobs', 'workorders'], ['scan', 'Scan', 'scan']]
     .map(n => `<a href="#${n[0]}" data-r="${n[0]}">${icon(n[2])}${n[1]}</a>`).join('') + `<button id="more">${icon('menu')}More</button>`;
   $('#more').onclick = () => app.classList.toggle('drawer');
@@ -516,14 +578,14 @@ async function route() {
   if (!ROUTES[name] || (name === 'employees' && !isAdmin()) || ((name === 'import' || name === 'new-item') && !isStaff())) { name = 'home'; id = null; }
   $$('#nav a, #tabbar a').forEach(a => a.classList.toggle('on', a.dataset.r === navGroup(name)));
   const token = ++routeToken;
-  main.innerHTML = '<p class="muted">Loading…</p>';
-  window.scrollTo(0, 0);
-  try { await ROUTES[name](id, token); }
+  document.body.classList.add('busy');
+  if (name !== 'home' && name !== 'time') loadClock().catch(() => {});
+  try { await ROUTES[name](id, token); if (live(token)) window.scrollTo(0, 0); }
   catch (e) {
     console.error(e);
     if (live(token)) main.innerHTML = `<div class="panel"><div class="bd"><h2>This page didn’t load</h2><p>${esc(friendly(e))}</p><button id="rl">Try again</button></div></div>`;
     const rl = $('#rl'); if (rl) rl.onclick = route;
-  }
+  } finally { if (live(token)) document.body.classList.remove('busy'); }
 }
 window.addEventListener('hashchange', route);
 
@@ -533,7 +595,7 @@ function ticket(w, day = null, drag = false) {
   const multi = (w.sched_days || 1) > 1;
   const unit = unitLabel(w.units);
   return `<div class="tk st-${esc(w.status)}${w.status === 'complete' || w.status === 'invoiced' ? ' done' : ''}" data-wo="${w.id}" data-off="${idx}"${drag ? ' data-drag' : ''} title="${esc(STATUS[w.status])}">
-    <div class="l1"><span class="n">#${w.id}</span><span class="h">${multi ? `Day ${idx + 1} of ${w.sched_days}` : hrs(w.est_hours)}</span></div>
+    <div class="l1"><span class="n">#${w.id}</span>${state.running.has(w.id) ? '<span class="live" title="On the job clock now"></span>' : ''}<span class="h">${multi ? `Day ${idx + 1} of ${w.sched_days}` : hrs(w.est_hours)}</span></div>
     <div class="c">${esc(w.customers?.name || '')}</div>${unit ? `<div class="u">${esc(unit)}</div>` : ''}${w.complaint ? `<div class="x">${esc(w.complaint)}</div>` : ''}</div>`;
 }
 function evChip(e) {
@@ -544,40 +606,48 @@ function evChip(e) {
 /* ---------- Dashboard ---------- */
 async function viewHome(_, token) {
   const t = todayStr();
-  const [statuses, recent, events, unsched, low] = await Promise.all([
+  const [statuses, recent, events, unsched, low, status, jobs] = await Promise.all([
     q(sb.from('work_orders').select('status').neq('status', 'invoiced').limit(5000)),
     q(sb.from('work_orders').select(WO_SEL).lte('scheduled_date', t).gte('scheduled_date', addDays(t, -13))),
     q(sb.from('schedule_events').select('*, customers(name)').lte('event_date', t).or(`end_date.gte.${t},and(end_date.is.null,event_date.eq.${t})`)),
     q(sb.from('work_orders').select(WO_SEL).is('scheduled_date', null).in('status', OPEN).order('id').limit(8)),
     isStaff() ? q(sb.from('items').select('id, part_number, description, qty_on_hand, reorder_point').eq('active', true).eq('low_stock', true).order('qty_on_hand').limit(8)) : Promise.resolve([]),
+    loadRunning(),
+    loadClock().then(startOptions),
   ]);
   if (!live(token)) return;
   const todays = recent.filter(w => onDay(w, t));
   const counts = { open: 0, in_progress: 0, waiting_parts: 0, complete: 0 };
-  for (const s of statuses) if (s.status in counts) counts[s.status]++;
+  for (const x of statuses) if (x.status in counts) counts[x.status]++;
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   const shopEv = events.filter(e => !e.tech_id);
-  const people = state.people.filter(p => p.active && (p.on_schedule || todays.some(w => w.assigned_to === p.id)));
+  const stat = id => status.find(r => r.employee_id === id);
+  const people = state.people.filter(p => p.active && (p.on_schedule || todays.some(w => w.assigned_to === p.id) || stat(p.id)));
   const rows = [...people.map(p => ({ id: p.id, name: p.full_name })), { id: null, name: 'Unassigned' }]
-    .map(r => ({ ...r, wos: todays.filter(w => (w.assigned_to || null) === r.id), evs: events.filter(e => e.tech_id && e.tech_id === r.id) }))
+    .map(r => ({ ...r, wos: todays.filter(w => (w.assigned_to || null) === r.id), evs: events.filter(e => e.tech_id && e.tech_id === r.id), s: r.id ? stat(r.id) : null }))
     .filter(r => r.id || r.wos.length);
   const myCount = todays.filter(w => w.assigned_to === state.me.id).length;
-  main.innerHTML = `<section class="hero"><img src="brand/trucks.jpg" alt="" width="582" height="777"><div class="in">
+  const onClock = status.filter(r => r.shift_since).length;
+  const hello = new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 17 ? 'Good afternoon' : 'Good evening';
+  main.innerHTML = `<section class="hero"><img src="brand/trucks-band.jpg" alt="" width="1800" height="839"><div class="in">
+      <p class="hello">${hello}, ${esc(state.me.full_name.split(' ')[0])}</p>
       <h1>${esc(fmtDay(t, { weekday: 'long', month: 'long', day: 'numeric' }))}</h1>
-      <p>${todays.length} job${todays.length === 1 ? '' : 's'} on the schedule today${myCount ? `, ${myCount} assigned to you` : ''}.</p>
-      <form id="hscan" class="scanbox"><input id="hcode" placeholder="Scan or type a barcode or part number" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search" aria-label="Barcode or part number"><button class="primary">Look up</button><button type="button" id="hcam" class="icon-only" aria-label="Scan with camera">${icon('camera')}</button></form></div></section>
-    <section class="panel"><div class="hd"><h2>Work orders</h2><a class="btn quiet" href="#new-wo">${icon('plus')}New work order</a></div><div class="bd">
-      <div class="sbar" role="img" aria-label="Open work orders by status">${total ? Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `<span class="bar-seg st-${k}" style="flex:${n}"></span>`).join('') : ''}</div>
-      <div class="legend">${Object.entries(counts).map(([k, n]) => `<a href="#workorders" data-status="${k}"><b>${n}</b>${st(k)}</a>`).join('')}</div></div></section>
+      <p>${todays.length} job${todays.length === 1 ? '' : 's'} on the board today${myCount ? `, ${myCount} yours` : ''}. ${onClock} on the clock.</p>
+      <form id="hscan" class="scanbox"><input id="hcode" placeholder="Scan or type a barcode or part number" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search" aria-label="Barcode or part number" data-search><button class="primary">Look up</button><button type="button" id="hcam" class="icon-only" aria-label="Scan with camera">${icon('camera')}</button></form></div></section>
+    <div id="clockbox">${clockCard(jobs)}</div>
     <div class="cols">
       <section class="panel"><div class="hd"><h2>Today</h2><a class="btn quiet" href="#schedule">${icon('schedule')}Schedule</a></div>
         ${shopEv.length ? `<div class="bd" style="padding-bottom:4px">${shopEv.map(evChip).join('')}</div>` : ''}
-        ${rows.length ? rows.map(r => `<div class="line"><div class="who">${esc(r.name)}${r.id === state.me.id ? ' <span class="tag">You</span>' : ''}</div><div class="tks">${r.evs.map(evChip).join('')}${r.wos.map(w => ticket(w, t)).join('') || (r.evs.length ? '' : '<span class="muted">Nothing scheduled</span>')}</div></div>`).join('') : '<p class="empty">No one is set to show on the schedule yet.</p>'}</section>
+        ${rows.length ? rows.map(r => `<div class="line"><div class="who">${esc(r.name)}${r.id === state.me.id ? ' <span class="tag">You</span>' : ''}${r.s?.shift_since ? `<span class="who-status"><i></i>${r.s.work_order_id ? `On #${r.s.work_order_id}` : 'Clocked in'} since ${fmtClock(r.s.job_since || r.s.shift_since)}</span>` : ''}</div><div class="tks">${r.evs.map(evChip).join('')}${r.wos.map(w => ticket(w, t)).join('') || (r.evs.length ? '' : '<span class="muted">Nothing scheduled</span>')}</div></div>`).join('') : `<div class="empty">${icon('schedule')}<b>No one on the board yet</b>Turn on “Show on the schedule board” under Employees.</div>`}</section>
       <div>
+        <section class="panel"><div class="hd"><h2>Work orders</h2><a class="btn quiet" href="#new-wo">${icon('plus')}New</a></div><div class="bd">
+          <div class="sbar" role="img" aria-label="Open work orders by status">${total ? Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `<span class="bar-seg st-${k}" style="flex:${n}"></span>`).join('') : ''}</div>
+          <div class="legend">${Object.entries(counts).map(([k, n]) => `<a href="#workorders" data-status="${k}"><b>${n}</b>${st(k)}</a>`).join('')}</div></div></section>
         <section class="panel"><div class="hd"><h2>Not scheduled</h2><a class="btn quiet" href="#schedule">Plan the week</a></div><div class="bd">${unsched.length ? unsched.map(w => ticket(w)).join('') : '<p class="muted" style="margin:0">Every open work order has a day.</p>'}</div></section>
         ${isStaff() ? `<section class="panel"><div class="hd"><h2>Low stock</h2><a class="btn quiet" href="#inventory" id="lowlink">See all</a></div>
           ${low.length ? `<table><thead><tr><th>Part</th><th class="num">On hand</th><th class="num">Reorder at</th></tr></thead><tbody>${low.map(i => `<tr class="click" data-item="${i.id}"><td><b>${esc(i.part_number)}</b><div class="muted small">${esc(i.description)}</div></td><td class="num ${i.qty_on_hand < 0 ? 'neg' : 'low'}">${qf(i.qty_on_hand)}</td><td class="num">${qf(i.reorder_point)}</td></tr>`).join('')}</tbody></table>` : '<div class="bd muted">Nothing is at or below its reorder point.</div>'}</section>` : ''}
       </div></div>`;
+  bindClock($('#clockbox'), route);
   $('#hscan').onsubmit = e => { e.preventDefault(); const c = $('#hcode').value.trim(); if (c) { state.pendingScan = c; location.hash = 'scan'; } };
   $('#hcam').onclick = async () => { const c = await cameraScan(); if (c) { state.pendingScan = c; location.hash = 'scan'; } };
   $$('.legend a').forEach(a => { a.onclick = () => store.set('woFilter', { tab: a.dataset.status === 'complete' ? 'complete' : 'active', status: a.dataset.status === 'complete' ? '' : a.dataset.status, q: '', mine: false }); });
@@ -596,11 +666,11 @@ async function viewSchedule(_, token) {
       <span class="seg"><button class="icon-only" id="prev" aria-label="Previous week">${icon('left')}</button><button id="thisw">This week</button><button class="icon-only" id="next" aria-label="Next week">${icon('right')}</button></span>
       <span class="seg" id="smode"><button data-m="board">${icon('board')}Board</button><button data-m="list">${icon('list')}List</button></span>
       <button id="addev">${icon('plus')}Add to schedule</button><a class="btn primary" href="#new-wo">${icon('plus')}New work order</a>`)}
-    <div id="sched"><p class="muted">Loading…</p></div>`;
+    <div id="sched">${skel(6)}</div>`;
   const load = async () => {
     const week = state.week, end = addDays(week, 6);
     const [wos, unsched, events] = await Promise.all([
-      q(sb.from('work_orders').select(WO_SEL).gte('scheduled_date', addDays(week, -13)).lte('scheduled_date', end).order('id')),
+      loadRunning().then(() => q(sb.from('work_orders').select(WO_SEL).gte('scheduled_date', addDays(week, -13)).lte('scheduled_date', end).order('id'))),
       q(sb.from('work_orders').select(WO_SEL).is('scheduled_date', null).in('status', OPEN).order('id')),
       q(sb.from('schedule_events').select('*, customers(name)').lte('event_date', end).or(`end_date.gte.${week},and(end_date.is.null,event_date.gte.${week})`).order('start_time', { nullsFirst: true })),
     ]);
@@ -714,6 +784,7 @@ async function viewSchedule(_, token) {
   state.channel = sb.channel('schedule-' + Math.random().toString(36).slice(2))
     .on('postgres_changes', { event: '*', schema: 'public', table: 'work_orders' }, later)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'schedule_events' }, later)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'job_time' }, later)
     .subscribe();
 }
 
@@ -867,7 +938,7 @@ async function viewScan(_, token) {
     <div class="row" style="margin-bottom:14px"><span class="seg" id="modes"><button data-m="price" class="${mode === 'price' ? 'on' : ''}">Price check</button><button data-m="wo" class="${mode === 'wo' ? 'on' : ''}">Add to work order</button></span></div>
     <div id="wopick" class="field" ${mode === 'wo' ? '' : 'hidden'}><label for="wosel">Work order</label><select id="wosel"><option value="">Choose an open work order</option>
       ${wos.map(w => `<option value="${w.id}" ${String(w.id) === String(woSel) ? 'selected' : ''}>#${w.id} ${esc(w.customers?.name)}${w.units?.unit_number ? ', unit ' + esc(w.units.unit_number) : ''}</option>`).join('')}</select></div>
-    <form id="scanf" class="scanbox"><input id="code" placeholder="Scan or type a barcode or part number" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search" aria-label="Barcode or part number"><button class="primary">Look up</button><button type="button" id="cambtn">${icon('camera')}Camera</button></form>
+    <form id="scanf" class="scanbox"><input id="code" data-search placeholder="Scan or type a barcode or part number" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search" aria-label="Barcode or part number"><button class="primary">Look up</button><button type="button" id="cambtn">${icon('camera')}Camera</button></form>
   </div><div class="ft">Bluetooth and USB scanners work on every screen. On a work order, a scan adds the part to it.</div></section><div id="result"></div>`;
   $$('#modes button').forEach(b => { b.onclick = () => { store.set('scanMode', b.dataset.m); $$('#modes button').forEach(x => x.classList.toggle('on', x === b)); $('#wopick').hidden = b.dataset.m !== 'wo'; }; });
   $('#wosel').onchange = e => store.set('scanWo', e.target.value);
@@ -880,7 +951,7 @@ async function viewScan(_, token) {
 }
 async function scanLookup(code) {
   const box = $('#result');
-  box.innerHTML = '<p class="muted">Looking up…</p>';
+  box.innerHTML = `<section class="panel">${skel(3)}</section>`;
   const items = await q(sb.rpc('find_item', { p_code: code }));
   if (!items.length) { renderMiss(box, code); return; }
   let item = items.length === 1 ? items[0] : await chooseItem(items);
@@ -940,9 +1011,9 @@ async function viewInventory(_, token) {
   if (!live(token)) return;
   const sub = `${qf(total.count)} active parts${low.count ? `, <span class="low">${qf(low.count)} at or below reorder point</span>` : ''}${neg.count ? `, <span class="neg">${qf(neg.count)} below zero</span>` : ''}`;
   main.innerHTML = `${ph('Inventory', sub, isStaff() ? `<a class="btn primary" href="#new-item">${icon('plus')}Add part</a>` : '')}
-    <section class="panel"><div class="hd"><input id="iq" placeholder="Search part number or description, or scan" value="${esc(f.q)}" autocomplete="off" spellcheck="false" style="flex:1 1 260px" aria-label="Search parts">
+    <section class="panel"><div class="hd"><input id="iq" data-search placeholder="Search part number or description, or scan" value="${esc(f.q)}" autocomplete="off" spellcheck="false" style="flex:1 1 260px" aria-label="Search parts">
       <label class="check"><input type="checkbox" id="ilow" ${f.low ? 'checked' : ''}>Low stock</label>
-      <label class="check"><input type="checkbox" id="iin" ${f.inactive ? 'checked' : ''}>Inactive</label></div><div id="ilist"><p class="empty">Loading…</p></div></section>`;
+      <label class="check"><input type="checkbox" id="iin" ${f.inactive ? 'checked' : ''}>Inactive</label></div><div id="ilist">${skel()}</div></section>`;
   let t = 0;
   const load = async () => {
     const text = $('#iq').value.trim();
@@ -971,7 +1042,7 @@ async function viewInventory(_, token) {
           ${staff ? `<td class="num">${c === null ? '' : money(c)}</td><td class="num">${pct(mg)}</td>` : ''}</tr>`;
       }).join('')}</tbody></table></div>
       <div class="ft">${count > rows.length ? `Showing ${rows.length} of ${qf(count)}. Search to narrow it down.` : `${rows.length} part${rows.length === 1 ? '' : 's'}`}</div>`
-      : `<div class="empty">${text || filt.low ? '<b>No parts match</b>Try a shorter search.' : `<b>No parts yet</b>${isStaff() ? 'Add one, or bring in your QuickBooks item list from Import.' : ''}`}</div>`;
+      : `<div class="empty">${icon('inventory')}${text || filt.low ? '<b>No parts match</b>Try a shorter search.' : `<b>No parts yet</b>${isStaff() ? 'Add one, or bring in your QuickBooks item list from Import.' : ''}`}</div>`;
     $$('#ilist tr[data-id]').forEach(tr => { tr.onclick = () => { location.hash = 'item-' + tr.dataset.id; }; });
   };
   $('#iq').oninput = () => { clearTimeout(t); t = setTimeout(() => load().catch(fail), 300); };
@@ -1009,7 +1080,7 @@ async function viewItem(id, token) {
     store.set('itemTab', k);
     $$('#itabs button').forEach(b => b.classList.toggle('on', b.dataset.t === k));
     const pane = $('#ipane');
-    pane.innerHTML = '<p class="muted">Loading…</p>';
+    pane.innerHTML = skel();
     await ITEM_PANES[k](pane, item, reload);
   };
   $$('#itabs button').forEach(b => { b.onclick = () => show(b.dataset.t).catch(fail); });
@@ -1161,16 +1232,16 @@ async function viewWorkOrders(_, token) {
   if (!live(token)) return;
   main.innerHTML = `${ph('Work orders', '', `<a class="btn primary" href="#new-wo">${icon('plus')}New work order</a>`)}
     <div class="tabs" id="wtabs">${[['active', 'Active'], ['complete', 'Complete'], ['invoiced', 'Invoiced'], ['all', 'All']].map(([k, v]) => `<button data-t="${k}" class="${k === f.tab ? 'on' : ''}">${v}</button>`).join('')}</div>
-    <section class="panel"><div class="hd"><input id="wq" placeholder="Work order number or customer" value="${esc(f.q)}" autocomplete="off" style="flex:1 1 240px" aria-label="Search work orders">
+    <section class="panel"><div class="hd"><input id="wq" data-search placeholder="Work order number or customer" value="${esc(f.q)}" autocomplete="off" style="flex:1 1 240px" aria-label="Search work orders">
       <select id="wst" style="width:auto" aria-label="Status"><option value="">Any active status</option>${OPEN.map(s => `<option value="${s}" ${s === f.status ? 'selected' : ''}>${STATUS[s]}</option>`).join('')}</select>
-      <label class="check"><input type="checkbox" id="wmine" ${f.mine ? 'checked' : ''}>Mine</label></div><div id="wlist"><p class="empty">Loading…</p></div></section>`;
+      <label class="check"><input type="checkbox" id="wmine" ${f.mine ? 'checked' : ''}>Mine</label></div><div id="wlist">${skel()}</div></section>`;
   let t = 0;
   const load = async () => {
     const tab = $('#wtabs .on').dataset.t, text = $('#wq').value.trim(), mine = $('#wmine').checked, status = $('#wst').value;
     $('#wst').hidden = tab !== 'active';
     store.set('woFilter', { tab, q: text, mine, status });
     const byName = text && !/^\d+$/.test(text);
-    let qb = sb.from('work_orders').select(`id, status, scheduled_date, assigned_to, created_at, complaint, customers${byName ? '!inner' : ''}(name), units(unit_number, year, make, model), wo_parts(qty, unit_price)`);
+    let qb = sb.from('work_orders').select(`id, status, scheduled_date, assigned_to, created_at, complaint, customers${byName ? '!inner' : ''}(name), units(unit_number, year, make, model), wo_parts(qty, unit_price), wo_labor(hours, rate)`);
     if (tab === 'active') qb = status ? qb.eq('status', status) : qb.in('status', OPEN);
     else if (tab !== 'all') qb = qb.eq('status', tab);
     if (/^\d+$/.test(text)) qb = qb.eq('id', Number(text));
@@ -1178,10 +1249,10 @@ async function viewWorkOrders(_, token) {
     if (mine) qb = qb.eq('assigned_to', state.me.id);
     const rows = await q(qb.order('id', { ascending: false }).limit(200));
     if (!live(token)) return;
-    $('#wlist').innerHTML = rows.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Number</th><th>Customer</th><th>Unit</th><th>Complaint</th><th>Status</th><th>Tech</th><th>Scheduled</th><th class="num">Parts</th></tr></thead><tbody>
+    $('#wlist').innerHTML = rows.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Number</th><th>Customer</th><th>Unit</th><th>Complaint</th><th>Status</th><th>Tech</th><th>Scheduled</th><th class="num">Total</th></tr></thead><tbody>
       ${rows.map(w => `<tr class="click" data-id="${w.id}"><td><b>#${w.id}</b></td><td>${esc(w.customers?.name)}</td><td>${esc(unitLabel(w.units))}</td><td>${esc((w.complaint || '').slice(0, 80))}</td><td>${st(w.status)}</td><td>${esc(personName(w.assigned_to))}</td><td class="nowrap">${fmtDate(w.scheduled_date)}</td>
-        <td class="num">${money(w.wo_parts.reduce((s, p) => s + p.qty * p.unit_price, 0))}</td></tr>`).join('')}</tbody></table></div>`
-      : '<div class="empty"><b>No work orders here</b></div>';
+        <td class="num">${money(woTotal(w))}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="empty">${icon('workorders')}<b>No work orders here</b></div>`;
     $$('#wlist tr[data-id]').forEach(tr => { tr.onclick = () => { location.hash = 'wo-' + tr.dataset.id; }; });
   };
   $$('#wtabs button').forEach(b => { b.onclick = () => { $$('#wtabs button').forEach(x => x.classList.toggle('on', x === b)); load().catch(fail); }; });
@@ -1250,9 +1321,11 @@ async function viewNewWO(customerId, token) {
 }
 
 async function viewWO(id, token) {
-  const [wo, parts] = await Promise.all([
+  const [wo, parts, labor, wtime] = await Promise.all([
     q(sb.from('work_orders').select('*, customers(id, name, phone, terms, tax_exempt), units(*)').eq('id', id).maybeSingle()),
     q(sb.from('wo_parts').select('*').eq('work_order_id', id).order('id')),
+    q(sb.from('wo_labor').select('*').eq('work_order_id', id).order('id')),
+    q(sb.rpc('wo_time', { p_work_order_id: id })),
   ]);
   if (!live(token)) return;
   if (!wo) { main.innerHTML = '<div class="panel"><div class="empty"><b>That work order wasn’t found</b><a href="#workorders">Back to work orders</a></div></div>'; return; }
@@ -1279,6 +1352,8 @@ async function viewWO(id, token) {
     <section class="panel"><div class="hd"><h2>Parts</h2>${locked ? '' : `<button class="quiet" id="wpsearch">${icon('search')}Search parts</button><button class="quiet" id="wpns">${icon('plus')}Non-stock part</button>`}</div>
       ${locked ? '' : `<div class="bd" style="padding-bottom:14px"><form id="wpf" class="scanbox"><input id="wpc" placeholder="Scan or type a barcode or part number" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" aria-label="Barcode or part number"><button class="primary">Add</button><button type="button" id="wpcam">${icon('camera')}Camera</button></form></div>`}
       <div id="wparts"></div></section>
+    <section class="panel" id="wlabor"></section>
+    <section class="panel wototal" id="wtotal"></section>
     <section class="panel"><div class="hd"><h2>Complaint, cause, correction</h2><span class="saved" id="sv2"></span></div><div class="bd" data-sv="sv2">
       <div class="field"><label for="c1">Complaint</label><textarea id="c1" name="complaint" ${dis}>${esc(wo.complaint || '')}</textarea></div>
       <div class="field"><label for="c2">Cause</label><textarea id="c2" name="cause" ${dis}>${esc(wo.cause || '')}</textarea></div>
@@ -1300,7 +1375,7 @@ async function viewWO(id, token) {
       await saveField({ [n]: val }, $('#' + el.closest('[data-sv]').dataset.sv));
     });
   });
-  $('#wprint').onclick = () => printWO(wo, parts);
+  $('#wprint').onclick = () => printWO(wo, parts, labor);
   const wdel = $('#wdel');
   if (wdel) wdel.onclick = guard(async () => {
     if (!await confirmBox('Delete work order', `Delete work order #${id}? Its parts go back into stock.`, 'Delete', true)) return;
@@ -1309,6 +1384,53 @@ async function viewWO(id, token) {
     location.hash = 'workorders';
   });
 
+  const renderTotals = () => {
+    const pt = parts.reduce((a, p) => a + p.qty * p.unit_price, 0), lt = labor.reduce((a, l) => a + l.hours * l.rate, 0);
+    $('#wtotal').innerHTML = `<div class="sum"><div><span>Parts</span><b>${money(pt)}</b></div><div><span>Labor</span><b>${money(lt)}</b></div><div class="grand"><span>Total before tax</span><b>${money(pt + lt)}</b></div></div>`;
+  };
+  const refreshLabor = async () => {
+    const [l, w] = await Promise.all([q(sb.from('wo_labor').select('*').eq('work_order_id', id).order('id')), q(sb.rpc('wo_time', { p_work_order_id: id }))]);
+    labor.splice(0, labor.length, ...l); wtime.splice(0, wtime.length, ...w); renderLabor();
+  };
+  const laborDialog = (l, pre = {}) => {
+    const isNew = !l;
+    const cur = { description: wo.correction || 'Labor', hours: '', rate: Number(state.settings.labor_rate) || '', employee_id: wo.assigned_to || '', taxable: false, ...pre, ...(l || {}) };
+    openDialog(isNew ? 'Add labor' : 'Edit labor', `<form id="lbf"><div class="field"><label for="l1">Description</label><textarea id="l1" name="description" required>${esc(cur.description)}</textarea></div>
+      <div class="grid3"><div class="field"><label for="l2">Hours</label><input id="l2" name="hours" inputmode="decimal" value="${cur.hours === '' ? '' : h2(cur.hours)}" required></div>
+      <div class="field"><label for="l3">Rate</label><input id="l3" name="rate" inputmode="decimal" value="${cur.rate === '' ? '' : Number(cur.rate).toFixed(2)}" required></div>
+      <div class="field"><label for="l4">Tech</label><select id="l4" name="employee_id"><option value="">None</option>${state.people.filter(p => p.active || p.id === cur.employee_id).map(p => `<option value="${p.id}" ${p.id === cur.employee_id ? 'selected' : ''}>${esc(p.full_name)}</option>`).join('')}</select></div></div>
+      <label class="check"><input type="checkbox" name="taxable" ${cur.taxable ? 'checked' : ''}>Taxable</label>
+      <div class="row" style="margin-top:12px"><button class="primary">${isNew ? 'Add labor' : 'Save'}</button>${isNew ? '' : '<button type="button" class="quiet danger" id="ldel">Remove</button>'}</div></form>`);
+    $('#lbf', dlg).onsubmit = async e => {
+      e.preventDefault();
+      const f = e.target, v = fd(f), hh = num(v.hours), rr = num(v.rate);
+      if (!(hh > 0) || rr === null || rr < 0) { toast('Enter hours and a rate', 'err'); return; }
+      const row = { description: v.description, hours: r2(hh), rate: r2(rr), employee_id: blank(v.employee_id), taxable: f.taxable.checked };
+      await busy(e.submitter, async () => {
+        if (isNew) await q(sb.from('wo_labor').insert({ ...row, work_order_id: id })); else await q(sb.from('wo_labor').update(row).eq('id', l.id));
+        closeDialog(); ok(isNew ? 'Labor added' : 'Labor saved'); await refreshLabor();
+      });
+    };
+    const ld = $('#ldel', dlg);
+    if (ld) ld.onclick = guard(async () => { if (!await confirmBox('Remove labor', 'Remove this labor line?', 'Remove', true)) return; await q(sb.from('wo_labor').delete().eq('id', l.id)); await refreshLabor(); });
+  };
+  const renderLabor = () => {
+    const box = $('#wlabor');
+    const actual = wtime.reduce((a, r) => a + Number(r.hours), 0), billed = labor.reduce((a, l) => a + Number(l.hours), 0);
+    const mineHere = state.clock.job?.work_order_id === id;
+    box.innerHTML = `<div class="hd"><h2>Labor</h2>${staff && !locked ? `<button class="quiet" id="lbclock">${icon('clock')}Bill clock time</button><button class="quiet" id="lbadd">${icon('plus')}Add labor</button>` : ''}</div>
+      <div class="bd jobclock"><div class="jt"><b>Time on the job clock</b>${wtime.length ? `<ul>${wtime.map(r => `<li><span>${esc(personName(r.employee_id) || 'Former employee')}${r.running ? ' <span class="live" title="On the clock now"></span>' : ''}</span><span>${h2(r.hours)} h</span></li>`).join('')}<li class="tot"><span>Total</span><span>${h2(actual)} h</span></li></ul>` : '<p class="muted" style="margin:4px 0 0">No time on this job yet.</p>'}</div>
+        ${locked ? '' : `<div class="cacts">${mineHere ? '<button class="btn-stop" id="jstop">Stop job clock</button>' : `<button class="btn-go" id="jstart">${icon('clock')}${state.clock.job ? 'Switch to this job' : 'Start job clock'}</button>`}</div>`}</div>
+      ${labor.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Labor</th><th>Tech</th><th class="num">Hours</th><th class="num">Rate</th><th class="num">Total</th><th></th></tr></thead><tbody>
+        ${labor.map((l, i) => `<tr><td>${esc(l.description)}</td><td>${esc(personName(l.employee_id))}</td><td class="num">${h2(l.hours)}</td><td class="num">${money(l.rate)}</td><td class="num">${money(l.hours * l.rate)}</td><td class="num">${staff && !locked ? `<button class="quiet" data-le="${i}">Edit</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
+        <div class="totals"><span class="muted">${h2(billed)} h billed</span><span>Labor <b>${money(labor.reduce((a, l) => a + l.hours * l.rate, 0))}</b></span></div>` : `<p class="empty" style="padding:14px 16px">${staff ? 'No labor billed yet. Add a line, or bill the hours from the job clock.' : 'No labor billed yet.'}</p>`}`;
+    const js = $('#jstart', box); if (js) js.onclick = guard(async () => { js.disabled = true; await clockDo('start', id); if (wo.status === 'open') { wo.status = 'in_progress'; $('#wst').value = 'in_progress'; } await refreshLabor(); });
+    const jp = $('#jstop', box); if (jp) jp.onclick = guard(async () => { jp.disabled = true; await clockDo('stop'); await refreshLabor(); });
+    const la = $('#lbadd', box); if (la) la.onclick = () => laborDialog(null);
+    const lc = $('#lbclock', box); if (lc) lc.onclick = () => laborDialog(null, { hours: Math.max(0, r2(actual - billed)) || '' });
+    $$('[data-le]', box).forEach(b => { b.onclick = () => laborDialog(labor[+b.dataset.le]); });
+    renderTotals();
+  };
   const renderParts = () => {
     const box = $('#wparts');
     const total = parts.reduce((s, p) => s + p.qty * p.unit_price, 0);
@@ -1319,6 +1441,7 @@ async function viewWO(id, token) {
         <td class="num">${staff && !locked ? `<input data-p="${i}" value="${Number(p.unit_price).toFixed(2)}" inputmode="decimal" style="width:104px;text-align:right" aria-label="Price">` : money(p.unit_price)}</td>
         <td class="num">${money(p.qty * p.unit_price)}</td><td class="num">${locked ? '' : `<button class="quiet danger icon-only" data-rm="${i}" aria-label="Remove">${icon('trash')}</button>`}</td></tr>`).join('')}</tbody></table></div>
       <div class="totals"><span class="muted">Taxable ${money(taxable)}</span><span>Parts <b>${money(total)}</b></span></div>` : '<p class="empty">No parts yet. Scan a barcode to add one.</p>';
+    renderTotals();
     const setQty = async (i, n) => {
       const p = parts[i];
       if (!(n > 0)) { toast('Quantity has to be more than zero. Use the trash can to remove a part.', 'err'); renderParts(); return; }
@@ -1368,6 +1491,7 @@ async function viewWO(id, token) {
     state.scanHandler = code => addCode(code).catch(fail);
   }
   renderParts();
+  renderLabor();
 }
 function nonStockDialog(woId, after) {
   openDialog('Non-stock part', `<form id="nsf"><p class="muted">A special-order or one-off part that isn’t in inventory.</p>
@@ -1386,8 +1510,9 @@ function nonStockDialog(woId, after) {
     });
   };
 }
-function printWO(wo, parts) {
+function printWO(wo, parts, labor = []) {
   const total = parts.reduce((s, p) => s + p.qty * p.unit_price, 0);
+  const ltotal = labor.reduce((s, l) => s + l.hours * l.rate, 0);
   $('#print-area').innerHTML = `<style>@page{size:letter;margin:0.5in}#print-area{font:11pt/1.4 Barlow,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin-top:12px}#print-area th,#print-area td{border-bottom:1px solid #999;padding:4px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 20pt/1.1 "Barlow Semi Condensed",Arial,sans-serif;margin:0}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start}#print-area img{width:2.4in;height:auto}</style>
     <div class="hdr"><img src="brand/logo.png" alt="${esc(state.settings.shop_name)}"><div style="text-align:right"><h1>Work order #${wo.id}</h1>${esc(STATUS[wo.status])}<br>${fmtDate((wo.created_at || '').slice(0, 10))}</div></div>
     <p><b>${esc(wo.customers.name)}</b><br>${esc(wo.customers.phone || '')}</p>
@@ -1395,7 +1520,10 @@ function printWO(wo, parts) {
     <p><b>Complaint:</b> ${esc(wo.complaint || '')}<br><b>Cause:</b> ${esc(wo.cause || '')}<br><b>Correction:</b> ${esc(wo.correction || '')}</p>
     <table><thead><tr><th>Part number</th><th>Description</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Total</th></tr></thead><tbody>
     ${parts.map(p => `<tr><td>${esc(p.part_number || '')}</td><td>${esc(p.description)}</td><td class="r">${qf(p.qty)}</td><td class="r">${money(p.unit_price)}</td><td class="r">${money(p.qty * p.unit_price)}</td></tr>`).join('')}
-    <tr><td colspan="4" class="r"><b>Parts total</b></td><td class="r"><b>${money(total)}</b></td></tr></tbody></table>`;
+    <tr><td colspan="4" class="r"><b>Parts</b></td><td class="r"><b>${money(total)}</b></td></tr></tbody></table>
+    ${labor.length ? `<table><thead><tr><th>Labor</th><th class="r">Hours</th><th class="r">Rate</th><th class="r">Total</th></tr></thead><tbody>${labor.map(l => `<tr><td>${esc(l.description)}</td><td class="r">${h2(l.hours)}</td><td class="r">${money(l.rate)}</td><td class="r">${money(l.hours * l.rate)}</td></tr>`).join('')}
+    <tr><td colspan="3" class="r"><b>Labor</b></td><td class="r"><b>${money(ltotal)}</b></td></tr></tbody></table>` : ''}
+    <p style="text-align:right;font-size:14pt;margin-top:14px"><b>Total before tax ${money(total + ltotal)}</b></p>`;
   setTimeout(() => window.print(), 300);
 }
 
@@ -1404,7 +1532,7 @@ async function viewCustomers(_, token) {
   if (!live(token)) return;
   const f = store.get('custQ', '');
   main.innerHTML = `${ph('Customers', '', `<button class="primary" id="cadd">${icon('plus')}Add customer</button>`)}
-    <section class="panel"><div class="hd"><input id="cq2" placeholder="Search customers" value="${esc(f)}" autocomplete="off" aria-label="Search customers"></div><div id="clist"><p class="empty">Loading…</p></div></section>`;
+    <section class="panel"><div class="hd"><input id="cq2" data-search placeholder="Search customers" value="${esc(f)}" autocomplete="off" aria-label="Search customers"></div><div id="clist">${skel()}</div></section>`;
   let t = 0;
   const load = async () => {
     const text = $('#cq2').value.trim();
@@ -1415,7 +1543,7 @@ async function viewCustomers(_, token) {
     if (!live(token)) return;
     $('#clist').innerHTML = rows.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Name</th><th>Contact</th><th>Phone</th><th>City</th><th>Terms</th></tr></thead><tbody>
       ${rows.map(c => `<tr class="click" data-id="${c.id}"><td><b>${esc(c.name)}</b>${c.active ? '' : ' <span class="tag">Inactive</span>'}</td><td>${esc(c.contact_name || '')}</td><td>${esc(c.phone || '')}</td><td>${esc([c.city, c.state].filter(Boolean).join(', '))}</td><td>${esc(c.terms || '')}</td></tr>`).join('')}</tbody></table></div>`
-      : `<div class="empty">${text ? '<b>No customers match</b>' : `<b>No customers yet</b>${isStaff() ? 'Add one, or bring in your QuickBooks customer list from Import.' : ''}`}</div>`;
+      : `<div class="empty">${icon('customers')}${text ? '<b>No customers match</b>' : `<b>No customers yet</b>${isStaff() ? 'Add one, or bring in your QuickBooks customer list from Import.' : ''}`}</div>`;
     $$('#clist tr[data-id]').forEach(tr => { tr.onclick = () => { location.hash = 'customer-' + tr.dataset.id; }; });
   };
   $('#cq2').oninput = () => { clearTimeout(t); t = setTimeout(() => load().catch(fail), 300); };
@@ -1482,7 +1610,7 @@ async function viewCustomer(id, token) {
   const [c, units, wos] = await Promise.all([
     q(sb.from('customers').select('*').eq('id', id).maybeSingle()),
     q(sb.from('units').select('*').eq('customer_id', id).order('unit_number')),
-    q(sb.from('work_orders').select('id, status, created_at, complaint, unit_id, units(unit_number, year, make, model), wo_parts(qty, unit_price)').eq('customer_id', id).order('id', { ascending: false }).limit(100)),
+    q(sb.from('work_orders').select('id, status, created_at, complaint, unit_id, units(unit_number, year, make, model), wo_parts(qty, unit_price), wo_labor(hours, rate)').eq('customer_id', id).order('id', { ascending: false }).limit(100)),
   ]);
   if (!live(token)) return;
   if (!c) { main.innerHTML = '<div class="panel"><div class="empty"><b>That customer wasn’t found</b><a href="#customers">Back to customers</a></div></div>'; return; }
@@ -1496,8 +1624,8 @@ async function viewCustomer(id, token) {
       <section class="panel"><div class="hd"><h2>Units</h2><button class="quiet" id="unew">${icon('plus')}New unit</button></div>
         ${units.length ? `<table class="stack"><thead><tr><th>Unit</th><th>Vehicle</th><th>VIN</th><th></th></tr></thead><tbody>
           ${units.map((u, i) => `<tr><td><b>${esc(u.unit_number || '')}</b>${u.active ? '' : ' <span class="tag">Inactive</span>'}</td><td>${esc([u.year, u.make, u.model].filter(Boolean).join(' '))}</td><td>${esc(u.vin || '')}</td><td class="num"><button class="quiet" data-u="${i}">Edit</button></td></tr>`).join('')}</tbody></table>` : '<p class="empty">No units yet.</p>'}</section></div>
-    <section class="panel"><div class="hd"><h2>Work order history</h2></div>${wos.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Number</th><th>Opened</th><th>Unit</th><th>Complaint</th><th>Status</th><th class="num">Parts</th></tr></thead><tbody>
-      ${wos.map(w => `<tr class="click" data-wo="${w.id}"><td><b>#${w.id}</b></td><td class="nowrap">${fmtDate((w.created_at || '').slice(0, 10))}</td><td>${esc(unitLabel(w.units))}</td><td>${esc((w.complaint || '').slice(0, 80))}</td><td>${st(w.status)}</td><td class="num">${money(w.wo_parts.reduce((s, p) => s + p.qty * p.unit_price, 0))}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No work orders yet.</p>'}</section>`;
+    <section class="panel"><div class="hd"><h2>Work order history</h2></div>${wos.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Number</th><th>Opened</th><th>Unit</th><th>Complaint</th><th>Status</th><th class="num">Total</th></tr></thead><tbody>
+      ${wos.map(w => `<tr class="click" data-wo="${w.id}"><td><b>#${w.id}</b></td><td class="nowrap">${fmtDate((w.created_at || '').slice(0, 10))}</td><td>${esc(unitLabel(w.units))}</td><td>${esc((w.complaint || '').slice(0, 80))}</td><td>${st(w.status)}</td><td class="num">${money(woTotal(w))}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No work orders yet.</p>'}</section>`;
   const reload = () => route();
   $('#cedit').onclick = () => customerDialog(c, reload);
   $('#unew').onclick = guard(async () => { if (await unitDialog(c.id, null)) reload(); });
@@ -1754,7 +1882,10 @@ async function viewAccount(_, token) {
         <p class="small" style="margin:0">On an iPad or iPhone, open this site in Safari, tap Share, then Add to Home Screen. It opens full screen like an app.</p></div></section></div>
     ${isAdmin() ? `<form class="panel" id="shopf"><div class="hd"><h2>Shop settings</h2></div><div class="bd"><div class="grid2">
       <div class="field"><label for="a5">Shop name on printouts</label><input id="a5" name="shop_name" value="${esc(s.shop_name)}" required></div>
-      <div class="field"><label for="a6">Hours a tech works in a day</label><input id="a6" name="day_hours" inputmode="decimal" value="${esc(s.day_hours)}" required></div></div>
+      <div class="field"><label for="a6">Hours a tech works in a day</label><input id="a6" name="day_hours" inputmode="decimal" value="${esc(s.day_hours)}" required></div>
+      <div class="field"><label for="a7">Shop labor rate, per hour</label><input id="a7" name="labor_rate" inputmode="decimal" value="${esc(Number(s.labor_rate || 0).toFixed(2))}"></div>
+      <div class="field"><label for="a8">Payroll week starts on</label><select id="a8" name="week_start">${DOW.map((d, i) => `<option value="${i + 1}" ${Number(s.week_start || 1) === i + 1 ? 'selected' : ''}>${d}</option>`).join('')}</select></div>
+      <div class="field"><label for="a9">Overtime after this many hours a week</label><input id="a9" name="ot_after" inputmode="decimal" value="${esc(s.ot_after ?? 40)}"></div></div>
       <label>Days the shop is open</label><div class="row">${DOW.map((d, i) => `<label class="check" style="margin-right:10px"><input type="checkbox" name="wd" value="${i + 1}" ${s.work_days.includes(i + 1) ? 'checked' : ''}>${d}</label>`).join('')}</div></div>
       <div class="ft"><button class="primary">Save shop settings</button></div></form>` : ''}`;
   $('#out').onclick = guard(async () => { await sb.auth.signOut(); });
@@ -1780,14 +1911,184 @@ async function viewAccount(_, token) {
     if (!wd.length) { toast('Pick at least one day', 'err'); return; }
     if (!(dh > 0 && dh <= 24)) { toast('Hours in a day must be between 1 and 24', 'err'); return; }
     await busy(e.submitter, async () => {
-      const saved = await q(sb.from('shop_settings').update({ shop_name: v.shop_name, day_hours: dh, work_days: wd }).eq('id', 1).select('*').single());
+      const saved = await q(sb.from('shop_settings').update({ shop_name: v.shop_name, day_hours: dh, work_days: wd, labor_rate: num(v.labor_rate) ?? 0, week_start: Number(v.week_start) || 1, ot_after: num(v.ot_after) || 40 }).eq('id', 1).select('*').single());
       state.settings = saved;
       ok('Shop settings saved');
     });
   };
 }
 
-const ROUTES = { home: viewHome, schedule: viewSchedule, scan: viewScan, inventory: viewInventory, item: viewItem, 'new-item': viewNewItem, workorders: viewWorkOrders, wo: viewWO, 'new-wo': viewNewWO, customers: viewCustomers, customer: viewCustomer, employees: viewEmployees, import: viewImport, account: viewAccount };
+/* ---------- Time clock page ---------- */
+const punchHours = p => ((p.clock_out ? new Date(p.clock_out) : new Date()) - new Date(p.clock_in)) / 36e5;
+function payrollCalc(punches, from, to) {
+  const cap = Number(state.settings.ot_after) || 40, t = todayStr(), out = {}, weekTot = {};
+  const sorted = [...punches].sort((a, b) => new Date(a.clock_in) - new Date(b.clock_in));
+  for (const p of sorted) {
+    const day = ymd(new Date(p.clock_in));
+    let issue = null, hours = 0;
+    if (p.clock_out) hours = (new Date(p.clock_out) - new Date(p.clock_in)) / 36e5;
+    else if (day === t) hours = (Date.now() - new Date(p.clock_in)) / 36e5;
+    else issue = 'missing';
+    const wk = p.employee_id + weekStartOf(day), before = weekTot[wk] || 0;
+    const reg = Math.max(0, Math.min(hours, cap - before)), ot = hours - reg;
+    weekTot[wk] = before + hours;
+    if (day < from || day > to) continue;
+    const e = out[p.employee_id] = out[p.employee_id] || { reg: 0, ot: 0, issues: 0, rows: [] };
+    e.reg += reg; e.ot += ot; if (issue) e.issues++;
+    e.rows.push({ p, day, hours, reg, ot, issue });
+  }
+  return out;
+}
+function punchDialog(p, after) {
+  const isNew = !p.id;
+  openDialog(`${isNew ? 'Add time' : 'Edit time'} for ${personName(p.employee_id)}`, `<form id="pdf"><div class="grid2">
+    <div class="field"><label for="pi">Clock in</label><input id="pi" type="datetime-local" name="cin" value="${localInput(p.clock_in) || `${todayStr()}T07:00`}" required></div>
+    <div class="field"><label for="po">Clock out</label><input id="po" type="datetime-local" name="cout" value="${localInput(p.clock_out)}"></div></div>
+    <div class="field"><label for="pn">Reason</label><input id="pn" name="note" value="${esc(p.note || '')}" placeholder="Forgot to clock out"></div>
+    ${p.edited_by ? `<p class="muted small">Last changed by ${esc(personName(p.edited_by))} on ${esc(fmtWhen(p.edited_at))}</p>` : ''}
+    <div class="row"><button class="primary">Save</button>${isNew ? '' : '<button type="button" class="quiet danger" id="pdel">Delete</button>'}</div></form>`);
+  $('#pdf', dlg).onsubmit = async e => {
+    e.preventDefault();
+    const v = fd(e.target);
+    const cin = new Date(v.cin), cout = v.cout ? new Date(v.cout) : null;
+    if (cout && cout <= cin) { toast('Clock out has to be after clock in', 'err'); return; }
+    const row = { clock_in: cin.toISOString(), clock_out: cout ? cout.toISOString() : null, note: blank(v.note) };
+    await busy(e.submitter, async () => {
+      if (isNew) await q(sb.from('time_punches').insert({ ...row, employee_id: p.employee_id })); else await q(sb.from('time_punches').update(row).eq('id', p.id));
+      closeDialog(); ok('Time saved'); await after();
+    });
+  };
+  const del = $('#pdel', dlg);
+  if (del) del.onclick = guard(async () => { if (!await confirmBox('Delete time', 'Delete this shift?', 'Delete', true)) return; await q(sb.from('time_punches').delete().eq('id', p.id)); ok('Shift deleted'); await after(); });
+}
+const csvCell = v => { const x = String(v ?? ''); return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+function download(name, text, type = 'text/csv') {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  document.body.append(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+}
+async function viewTime(_, token) {
+  const staff = isStaff();
+  const tabs = [['me', 'My time'], ...(staff ? [['now', 'Who’s in'], ['sheets', 'Timesheets'], ['payroll', 'Payroll hours']] : [])];
+  let tab = store.get('timeTab', 'me');
+  if (!tabs.some(x => x[0] === tab)) tab = 'me';
+  main.innerHTML = `${ph('Time clock')}<div class="tabs" id="ttabs">${tabs.map(([k, v]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${v}</button>`).join('')}</div><div id="tpane">${skel()}</div>`;
+  const show = async k => {
+    store.set('timeTab', k);
+    $$('#ttabs button').forEach(b => b.classList.toggle('on', b.dataset.t === k));
+    await TIME[k]($('#tpane'), token, () => show(k), show);
+  };
+  $$('#ttabs button').forEach(b => { b.onclick = () => show(b.dataset.t).catch(fail); });
+  await show(tab);
+}
+const TIME = {
+  async me(pane, token, again) {
+    await loadClock();
+    const ws = weekStartOf(todayStr()), we = addDays(ws, 6);
+    const [punches, jobs, opts] = await Promise.all([
+      q(sb.from('time_punches').select('*').eq('employee_id', state.me.id).gte('clock_in', isoStart(ws)).lt('clock_in', isoStart(addDays(we, 1))).order('clock_in')),
+      q(sb.from('job_time').select('*, work_orders(id, customers(name))').eq('employee_id', state.me.id).gte('started_at', isoStart(ws)).lt('started_at', isoStart(addDays(we, 1))).order('started_at')),
+      startOptions(),
+    ]);
+    if (!live(token)) return;
+    const total = punches.reduce((a, p) => a + punchHours(p), 0);
+    const byWo = {};
+    for (const j of jobs) {
+      const k = j.work_order_id;
+      byWo[k] = byWo[k] || { wo: j.work_orders, hours: 0, running: false };
+      byWo[k].hours += ((j.ended_at ? new Date(j.ended_at) : new Date()) - new Date(j.started_at)) / 36e5;
+      if (!j.ended_at) byWo[k].running = true;
+    }
+    pane.innerHTML = `<div id="clockbox">${clockCard(opts)}</div>
+      <div class="cols2"><section class="panel"><div class="hd"><h2>This week</h2><span class="muted">${fmtDay(ws, { month: 'short', day: 'numeric' })} to ${fmtDay(we, { month: 'short', day: 'numeric' })}</span></div>
+        ${punches.length ? `<table class="stack"><thead><tr><th>Day</th><th>In</th><th>Out</th><th class="num">Hours</th></tr></thead><tbody>${punches.map(p => `<tr><td>${esc(fmtDay(ymd(new Date(p.clock_in)), { weekday: 'short', month: 'short', day: 'numeric' }))}</td><td>${fmtClock(p.clock_in)}</td><td>${p.clock_out ? fmtClock(p.clock_out) : '<span class="okc">On the clock</span>'}</td><td class="num">${h2(punchHours(p))}</td></tr>`).join('')}</tbody></table>
+        <div class="totals"><span>This week <b>${h2(total)} h</b></span></div>` : `<div class="empty">${icon('clock')}<b>No time this week yet</b></div>`}</section>
+      <section class="panel"><div class="hd"><h2>Jobs this week</h2></div>${Object.keys(byWo).length ? `<table class="stack"><thead><tr><th>Work order</th><th class="num">Hours</th></tr></thead><tbody>${Object.entries(byWo).map(([k, v]) => `<tr class="click" data-wo="${k}"><td><b>#${k}</b> ${esc(v.wo?.customers?.name || '')}${v.running ? ' <span class="live"></span>' : ''}</td><td class="num">${h2(v.hours)}</td></tr>`).join('')}</tbody></table>` : `<div class="empty">${icon('wrench')}<b>No job clock time this week</b>Start a job clock from a work order.</div>`}</section></div>
+      <p class="muted small">If a time is wrong, ask the office to fix it.</p>`;
+    bindClock($('#clockbox'), again);
+    $$('tr[data-wo]', pane).forEach(tr => { tr.onclick = () => { location.hash = 'wo-' + tr.dataset.wo; }; });
+  },
+  async now(pane, token, again) {
+    const t = todayStr();
+    const [status, today, wos] = await Promise.all([
+      q(sb.rpc('shop_status')),
+      q(sb.from('time_punches').select('employee_id, clock_in, clock_out').gte('clock_in', isoStart(t))),
+      q(sb.from('work_orders').select('id, customers(name)').in('status', OPEN).limit(500)),
+    ]);
+    if (!live(token)) return;
+    const woName = wid => wos.find(w => w.id === wid)?.customers?.name || '';
+    const rows = state.people.filter(p => p.active).map(p => ({ p, s: status.find(r => r.employee_id === p.id), today: today.filter(x => x.employee_id === p.id).reduce((a, x) => a + punchHours(x), 0) }))
+      .sort((a, b) => Number(!!b.s?.shift_since) - Number(!!a.s?.shift_since) || a.p.full_name.localeCompare(b.p.full_name));
+    pane.innerHTML = `<section class="panel"><div class="hd"><h2>${rows.filter(r => r.s?.shift_since).length} of ${rows.length} on the clock</h2><button class="quiet" id="trf">Refresh</button></div>
+      <table class="stack"><thead><tr><th>Name</th><th>Status</th><th>Job</th><th class="num">Hours today</th></tr></thead><tbody>
+      ${rows.map(({ p, s, today: h }) => `<tr><td><b>${esc(p.full_name)}</b></td><td>${s?.shift_since ? `<span class="okc">In since ${fmtClock(s.shift_since)}</span>` : '<span class="muted">Out</span>'}</td><td>${s?.work_order_id ? `<a href="#wo-${s.work_order_id}">#${s.work_order_id} ${esc(woName(s.work_order_id))}</a><span class="muted"> since ${fmtClock(s.job_since)}</span>` : ''}</td><td class="num">${h ? h2(h) : ''}</td></tr>`).join('')}</tbody></table></section>`;
+    $('#trf', pane).onclick = () => again().catch(fail);
+  },
+  async sheets(pane, token, again) {
+    const ppl = state.people.filter(p => p.active || p.id === state.sheetEmp);
+    if (!state.sheetEmp || !ppl.some(p => p.id === state.sheetEmp)) state.sheetEmp = (ppl.find(p => p.role === 'tech') || ppl[0])?.id;
+    if (!state.sheetWeek) state.sheetWeek = weekStartOf(todayStr());
+    const ws = state.sheetWeek, we = addDays(ws, 6);
+    const punches = await q(sb.from('time_punches').select('*').eq('employee_id', state.sheetEmp).gte('clock_in', isoStart(ws)).lt('clock_in', isoStart(addDays(we, 1))).order('clock_in'));
+    if (!live(token)) return;
+    const r = payrollCalc(punches, ws, we)[state.sheetEmp] || { reg: 0, ot: 0, issues: 0, rows: [] };
+    pane.innerHTML = `<section class="panel"><div class="hd"><select id="semp" style="width:auto" aria-label="Employee">${ppl.map(p => `<option value="${p.id}" ${p.id === state.sheetEmp ? 'selected' : ''}>${esc(p.full_name)}</option>`).join('')}</select>
+        <span class="seg"><button class="icon-only" id="sprev" aria-label="Previous week">${icon('left')}</button><button id="sthis">This week</button><button class="icon-only" id="snext" aria-label="Next week">${icon('right')}</button></span>
+        <span class="muted">${fmtDay(ws, { month: 'short', day: 'numeric' })} to ${fmtDay(we, { month: 'short', day: 'numeric', year: 'numeric' })}</span><button class="primary" id="sadd" style="margin-left:auto">${icon('plus')}Add time</button></div>
+      ${r.rows.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Day</th><th>In</th><th>Out</th><th class="num">Hours</th><th>Note</th><th></th></tr></thead><tbody>
+        ${r.rows.map(x => `<tr><td>${esc(fmtDay(x.day, { weekday: 'short', month: 'short', day: 'numeric' }))}</td><td>${fmtClock(x.p.clock_in)}</td><td>${x.p.clock_out ? fmtClock(x.p.clock_out) : x.issue ? '<span class="neg">Missing</span>' : '<span class="okc">On the clock</span>'}</td><td class="num">${h2(x.hours)}</td><td>${esc(x.p.note || '')}${x.p.edited_by ? ` <span class="tag" title="Changed by ${esc(personName(x.p.edited_by))}">Edited</span>` : ''}</td><td class="num"><button class="quiet" data-pe="${x.p.id}">Edit</button></td></tr>`).join('')}</tbody></table></div>
+        <div class="totals"><span class="muted">Regular ${h2(r.reg)} h</span><span class="muted">Overtime ${h2(r.ot)} h</span><span>Total <b>${h2(r.reg + r.ot)} h</b></span></div>` : `<div class="empty">${icon('clock')}<b>No time this week</b>Use Add time to enter a shift by hand.</div>`}</section>`;
+    $('#semp', pane).onchange = e => { state.sheetEmp = e.target.value; again().catch(fail); };
+    $('#sprev', pane).onclick = () => { state.sheetWeek = addDays(ws, -7); again().catch(fail); };
+    $('#snext', pane).onclick = () => { state.sheetWeek = addDays(ws, 7); again().catch(fail); };
+    $('#sthis', pane).onclick = () => { state.sheetWeek = weekStartOf(todayStr()); again().catch(fail); };
+    $('#sadd', pane).onclick = () => punchDialog({ employee_id: state.sheetEmp }, again);
+    $$('[data-pe]', pane).forEach(b => { b.onclick = () => punchDialog(punches.find(p => String(p.id) === b.dataset.pe), again); });
+  },
+  async payroll(pane, token, again, show) {
+    const ws = weekStartOf(todayStr());
+    const R = { last: [addDays(ws, -7), addDays(ws, -1), 'Last week'], two: [addDays(ws, -14), addDays(ws, -1), 'Last 2 weeks'], this: [ws, addDays(ws, 6), 'This week'], custom: [store.get('payFrom', addDays(ws, -7)), store.get('payTo', addDays(ws, -1)), 'Pick dates'] };
+    let pr = store.get('payRange', 'last'); if (!R[pr]) pr = 'last';
+    const [from, to] = R[pr];
+    const punches = await q(sb.from('time_punches').select('*').gte('clock_in', isoStart(weekStartOf(from))).lt('clock_in', isoStart(addDays(to, 1))).order('clock_in').limit(10000));
+    if (!live(token)) return;
+    const res = payrollCalc(punches, from, to);
+    const list = Object.entries(res).map(([eid, v]) => ({ eid, name: personName(eid) || 'Former employee', ...v })).sort((a, b) => a.name.localeCompare(b.name));
+    const T = list.reduce((a, e) => ({ reg: a.reg + e.reg, ot: a.ot + e.ot, issues: a.issues + e.issues }), { reg: 0, ot: 0, issues: 0 });
+    const rangeText = `${fmtDay(from, { month: 'short', day: 'numeric' })} to ${fmtDay(to, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+    pane.innerHTML = `<section class="panel"><div class="hd"><span class="seg" id="prs">${Object.entries(R).map(([k, v]) => `<button data-r="${k}" class="${k === pr ? 'on' : ''}">${v[2]}</button>`).join('')}</span>
+        ${pr === 'custom' ? `<input type="date" id="pfrom" value="${from}" style="width:auto" aria-label="From"><input type="date" id="pto" value="${to}" style="width:auto" aria-label="To">` : `<span class="muted">${rangeText}</span>`}
+        <span class="acts" style="margin-left:auto"><button id="pcsv"${list.length ? '' : ' disabled'}>${icon('import')}Download CSV</button><button id="pprint"${list.length ? '' : ' disabled'}>${icon('print')}Print</button></span></div>
+      ${T.issues ? `<div class="notice" style="margin:14px 16px 0">${T.issues} shift${T.issues === 1 ? ' is' : 's are'} missing a clock-out and count${T.issues === 1 ? 's' : ''} as 0 hours. Fix ${T.issues === 1 ? 'it' : 'them'} under Timesheets.</div>` : ''}
+      ${list.length ? `<table class="stack"><thead><tr><th>Employee</th><th class="num">Regular</th><th class="num">Overtime</th><th class="num">Total</th><th></th></tr></thead><tbody>
+        ${list.map(e => `<tr class="click" data-emp="${e.eid}"><td><b>${esc(e.name)}</b>${e.issues ? ' <span class="tag warn-tag">Missing clock-out</span>' : ''}</td><td class="num">${h2(e.reg)}</td><td class="num">${e.ot ? `<b>${h2(e.ot)}</b>` : h2(0)}</td><td class="num"><b>${h2(e.reg + e.ot)}</b></td><td class="num"><span class="muted small">Timesheet</span></td></tr>`).join('')}
+        <tr class="sumrow"><td><b>Everyone</b></td><td class="num"><b>${h2(T.reg)}</b></td><td class="num"><b>${h2(T.ot)}</b></td><td class="num"><b>${h2(T.reg + T.ot)}</b></td><td></td></tr></tbody></table>`
+      : `<div class="empty">${icon('clock')}<b>No time in this range</b></div>`}
+      <div class="ft">Hours past ${qf(state.settings.ot_after || 40)} in a payroll week count as overtime. The payroll week starts on ${DOW[(Number(state.settings.week_start) || 1) - 1]}. Change both under Account.</div></section>`;
+    $$('#prs button', pane).forEach(b => { b.onclick = () => { store.set('payRange', b.dataset.r); again().catch(fail); }; });
+    const pf = $('#pfrom', pane), pt = $('#pto', pane);
+    if (pf) pf.onchange = pt.onchange = () => { if (pf.value && pt.value && pf.value <= pt.value) { store.set('payFrom', pf.value); store.set('payTo', pt.value); again().catch(fail); } };
+    $$('tr[data-emp]', pane).forEach(tr => { tr.onclick = () => { state.sheetEmp = tr.dataset.emp; state.sheetWeek = weekStartOf(from); show('sheets').catch(fail); }; });
+    const detail = list.flatMap(e => e.rows.map(x => [e.name, x.day, fmtClock(x.p.clock_in), x.p.clock_out ? fmtClock(x.p.clock_out) : (x.issue ? 'MISSING' : 'on the clock'), h2(x.hours), x.p.note || '']));
+    const pc = $('#pcsv', pane);
+    if (pc) pc.onclick = () => {
+      const rows = [[`${state.settings.shop_name} hours`, `${from} to ${to}`], [], ['Employee', 'Regular hours', 'Overtime hours', 'Total hours'], ...list.map(e => [e.name, h2(e.reg), h2(e.ot), h2(e.reg + e.ot)]), ['Everyone', h2(T.reg), h2(T.ot), h2(T.reg + T.ot)], [], ['Employee', 'Date', 'Clock in', 'Clock out', 'Hours', 'Note'], ...detail];
+      download(`Hours ${from} to ${to}.csv`, rows.map(r => r.map(csvCell).join(',')).join('\r\n'));
+    };
+    const pp = $('#pprint', pane);
+    if (pp) pp.onclick = () => {
+      $('#print-area').innerHTML = `<style>@page{size:letter;margin:0.5in}#print-area{font:10.5pt/1.35 Barlow,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin:8px 0 18px}#print-area th,#print-area td{border-bottom:1px solid #aaa;padding:3px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 18pt/1.1 "Barlow Semi Condensed",Arial,sans-serif;margin:0 0 2px}#print-area img{width:2in;float:right}</style>
+        <img src="brand/logo.png" alt=""><h1>Hours, ${esc(rangeText)}</h1><p>${esc(state.settings.shop_name)}. Overtime after ${qf(state.settings.ot_after || 40)} hours a week.</p>
+        <table><thead><tr><th>Employee</th><th class="r">Regular</th><th class="r">Overtime</th><th class="r">Total</th></tr></thead><tbody>${list.map(e => `<tr><td>${esc(e.name)}</td><td class="r">${h2(e.reg)}</td><td class="r">${h2(e.ot)}</td><td class="r">${h2(e.reg + e.ot)}</td></tr>`).join('')}<tr><td><b>Everyone</b></td><td class="r"><b>${h2(T.reg)}</b></td><td class="r"><b>${h2(T.ot)}</b></td><td class="r"><b>${h2(T.reg + T.ot)}</b></td></tr></tbody></table>
+        <table><thead><tr><th>Employee</th><th>Date</th><th>In</th><th>Out</th><th class="r">Hours</th><th>Note</th></tr></thead><tbody>${detail.map(d => `<tr><td>${esc(d[0])}</td><td>${esc(fmtDate(d[1]))}</td><td>${esc(d[2])}</td><td>${esc(d[3])}</td><td class="r">${esc(d[4])}</td><td>${esc(d[5])}</td></tr>`).join('')}</tbody></table>`;
+      setTimeout(() => window.print(), 250);
+    };
+  },
+};
+
+const ROUTES = { home: viewHome, time: viewTime, schedule: viewSchedule, scan: viewScan, inventory: viewInventory, item: viewItem, 'new-item': viewNewItem, workorders: viewWorkOrders, wo: viewWO, 'new-wo': viewNewWO, customers: viewCustomers, customer: viewCustomer, employees: viewEmployees, import: viewImport, account: viewAccount };
 
 /* ---------- start ---------- */
 sb.auth.onAuthStateChange(event => { if (event === 'SIGNED_OUT' && state.me) showLogin(); });
