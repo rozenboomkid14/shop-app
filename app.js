@@ -260,7 +260,7 @@ function printLabels(list, showPrice) {
     : `@page{size:${size.w}in ${size.h}in;margin:0}#print-area .lbl{page-break-after:always;break-after:page}`;
   const labels = list.flatMap(l => Array.from({ length: Math.max(1, l.copies || 1) }, () => labelHtml(l, showPrice))).join('');
   $('#print-area').innerHTML = `<style>${page}
-    #print-area .lbl{width:${size.w}in;height:${size.h}in;padding:0.06in 0.09in;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:Archivo,Arial,sans-serif;color:#000}
+    #print-area .lbl{width:${size.w}in;height:${size.h}in;padding:0.06in 0.09in;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:Plex,Arial,sans-serif;color:#000}
     #print-area .l-top{display:flex;justify-content:space-between;gap:6px;font-size:${size.h >= 1.25 ? 12 : 10}pt;line-height:1.1}
     #print-area .l-pn{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
     #print-area .l-desc{font-size:${size.h >= 1.25 ? 8 : 7}pt;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -604,17 +604,25 @@ const NAV = () => [
   ...(isStaff() ? [['import', 'Import', 'import']] : []),
   ['account', 'Account', 'account'],
 ];
+const HNAV = () => isStaff()
+  ? [['home', 'Dashboard', 1], ['schedule', 'Schedule', 1], ['workorders', 'Work orders', 1], ['invoices', 'Invoices', 1], ['inventory', 'Inventory', 1],
+     ['needs', 'Needs done', 2], ['orders', 'Parts orders', 2], ['customers', 'Customers', 2], ['receiving', 'Receiving', 3], ['bills', 'Bills', 3], ['reports', 'Reports', 3]]
+  : [['home', 'Dashboard', 1], ['schedule', 'Schedule', 1], ['workorders', 'Work orders', 1], ['needs', 'Needs done', 1], ['time', 'Time clock', 1],
+     ['inventory', 'Inventory', 2], ['scan', 'Scan', 2], ['notes', 'My notes', 3]];
 function renderShell() {
   app.classList.remove('out', 'drawer');
   $('#side').hidden = $('#topbar').hidden = $('#tabbar').hidden = false;
   $('#nav').innerHTML = NAV().map(n => n ? `<a href="#${n[0]}" data-r="${n[0]}">${icon(n[2])}${n[1]}</a>` : '<hr>').join('');
+  $('#hnav').innerHTML = HNAV().map(([r, label, p]) => `<a href="#${r}" data-r="${r}" class="p${p}">${label}</a>`).join('')
+    + `<button type="button" id="hmore" aria-label="More pages" aria-expanded="false">${icon('menu')}More</button>`;
+  $('#hmore').onclick = () => { app.classList.toggle('drawer'); $('#hmore').setAttribute('aria-expanded', app.classList.contains('drawer')); };
   $('#me').innerHTML = `<b>${esc(state.me.full_name)}</b><span>${esc(ROLE[state.me.role])}</span>`;
   $('#who2').textContent = state.me.full_name;
   renderChip();
   $('#tabbar').innerHTML = [['home', 'Dashboard', 'dashboard'], ['schedule', 'Schedule', 'schedule'], ['workorders', 'Jobs', 'workorders'], ['scan', 'Scan', 'scan']]
     .map(n => `<a href="#${n[0]}" data-r="${n[0]}">${icon(n[2])}${n[1]}</a>`).join('') + `<button id="more">${icon('menu')}More</button>`;
   $('#more').onclick = () => app.classList.toggle('drawer');
-  $('#scrim').onclick = () => app.classList.remove('drawer');
+  $('#scrim').onclick = () => { app.classList.remove('drawer'); $('#hmore')?.setAttribute('aria-expanded', 'false'); };
 }
 
 /* ---------- router ---------- */
@@ -632,12 +640,13 @@ async function route() {
   }
   dropChannel();
   app.classList.remove('drawer');
+  $('#hmore')?.setAttribute('aria-expanded', 'false');
   if (dlg.open) closeDialog();
   const h = decodeURIComponent(location.hash.slice(1)) || 'home';
   const m = h.match(/^(.*?)(?:-(\d+))?$/);
   let name = m[1], id = m[2] ? Number(m[2]) : null;
   if (!ROUTES[name] || (name === 'employees' && !isAdmin()) || (STAFF_ONLY.includes(name) && !isStaff())) { name = 'home'; id = null; }
-  $$('#nav a, #tabbar a').forEach(a => a.classList.toggle('on', a.dataset.r === navGroup(name)));
+  $$('#nav a, #tabbar a, #hnav a').forEach(a => a.classList.toggle('on', a.dataset.r === navGroup(name)));
   const token = ++routeToken;
   document.body.classList.add('busy');
   if (name !== 'home' && name !== 'time') loadClock().catch(() => {});
@@ -694,11 +703,11 @@ async function viewHome(_, token) {
   const onClock = status.filter(r => r.shift_since).length;
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const todo = office ? [
-    office.ready && ['ready', '#workorders', `<b>${office.ready}</b> ${office.ready === 1 ? 'work order is' : 'work orders are'} ready to invoice`],
-    office.owed > 0.004 && ['unpaid', '#invoices', `<b>${money(office.owed)}</b> is owed to the shop`],
-    office.arrived && ['arrived', '#orders', `<b>${office.arrived}</b> special-order ${office.arrived === 1 ? 'part has' : 'parts have'} arrived`],
-    office.toOrder && ['waiting', '#orders', `<b>${office.toOrder}</b> special-order ${office.toOrder === 1 ? 'part needs' : 'parts need'} ordering`],
-    office.billsDue > 0.004 && ['bills', '#bills', `<b>${money(office.billsDue)}</b> in vendor bills is due this week`],
+    office.ready && ['ready', '#workorders', `<span>${office.ready === 1 ? 'Work order' : 'Work orders'} ready to invoice</span><b>${office.ready}</b>`],
+    office.owed > 0.004 && ['unpaid', '#invoices', `<span>Owed to the shop</span><b>${money(office.owed)}</b>`],
+    office.arrived && ['arrived', '#orders', `<span>Special-order ${office.arrived === 1 ? 'part' : 'parts'} arrived</span><b>${office.arrived}</b>`],
+    office.toOrder && ['waiting', '#orders', `<span>Special-order ${office.toOrder === 1 ? 'part' : 'parts'} to order</span><b>${office.toOrder}</b>`],
+    office.billsDue > 0.004 && ['bills', '#bills', `<span>Vendor bills due this week</span><b>${money(office.billsDue)}</b>`],
   ].filter(Boolean) : null;
   main.innerHTML = `<section class="dash-top"><img src="brand/trucks-band.jpg" alt="Vanderbeek service trucks lined up outside the shop" width="1800" height="839"><div class="in">
       <div class="when"><h1>${esc(fmtDay(t, { weekday: 'long', month: 'long', day: 'numeric' }))}</h1>
@@ -1867,7 +1876,7 @@ function printWO(wo, parts, labor = []) {
   const ltotal = labor.reduce((s, l) => s + r2(l.hours * l.rate), 0);
   const tx = taxOf(parts, labor, wo.customers.tax_exempt);
   const isEst = wo.kind === 'estimate' || wo.kind === 'declined';
-  printDoc(`<style>#print-area{font:11pt/1.4 Archivo,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin-top:12px}#print-area th,#print-area td{border-bottom:1px solid #999;padding:4px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 20pt/1.1 "Archivo Cond",Arial,sans-serif;margin:0}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start}#print-area img{width:2.4in;height:auto}</style>
+  printDoc(`<style>#print-area{font:11pt/1.4 Plex,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin-top:12px}#print-area th,#print-area td{border-bottom:1px solid #999;padding:4px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 20pt/1.1 "Plex Cond",Arial,sans-serif;margin:0}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start}#print-area img{width:2.4in;height:auto}</style>
     <div class="hdr"><img src="brand/logo.png" alt="${esc(state.settings.shop_name)}"><div style="text-align:right"><h1>${woWord(wo)} #${wo.id}</h1>${isEst ? '' : esc(STATUS[wo.status]) + '<br>'}${fmtDate((wo.created_at || '').slice(0, 10))}${state.settings.shop_phone ? `<br>${esc(state.settings.shop_phone)}` : ''}</div></div>
     <p><b>${esc(wo.customers.name)}</b><br>${esc(wo.customers.phone || '')}</p>
     <p>${esc(unitLabel(wo.units))}${wo.units?.vin ? `<br>VIN ${esc(wo.units.vin)}` : ''}${wo.mileage ? `<br>${qf(wo.mileage)} miles` : ''}${wo.engine_hours ? `<br>${qf(wo.engine_hours)} engine hours` : ''}${wo.po_number ? `<br>PO ${esc(wo.po_number)}` : ''}</p>
@@ -3351,7 +3360,7 @@ const TIME = {
     };
     const pp = $('#pprint', pane);
     if (pp) pp.onclick = () => {
-      printDoc(`<style>#print-area{font:10.5pt/1.35 Archivo,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin:8px 0 18px}#print-area th,#print-area td{border-bottom:1px solid #aaa;padding:3px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 18pt/1.1 "Archivo Cond",Arial,sans-serif;margin:0 0 2px}#print-area img{width:2in;float:right}</style>
+      printDoc(`<style>#print-area{font:10.5pt/1.35 Plex,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin:8px 0 18px}#print-area th,#print-area td{border-bottom:1px solid #aaa;padding:3px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 18pt/1.1 "Plex Cond",Arial,sans-serif;margin:0 0 2px}#print-area img{width:2in;float:right}</style>
         <img src="brand/logo.png" alt=""><h1>Hours, ${esc(rangeText)}</h1><p>${esc(state.settings.shop_name)}. Overtime after ${qf(state.settings.ot_after || 40)} hours a week.</p>
         <table><thead><tr><th>Employee</th><th class="r">Regular</th><th class="r">Overtime</th><th class="r">Total</th></tr></thead><tbody>${list.map(e => `<tr><td>${esc(e.name)}</td><td class="r">${h2(e.reg)}</td><td class="r">${h2(e.ot)}</td><td class="r">${h2(e.reg + e.ot)}</td></tr>`).join('')}<tr><td><b>Everyone</b></td><td class="r"><b>${h2(T.reg)}</b></td><td class="r"><b>${h2(T.ot)}</b></td><td class="r"><b>${h2(T.reg + T.ot)}</b></td></tr></tbody></table>
         <table><thead><tr><th>Employee</th><th>Date</th><th>In</th><th>Out</th><th class="r">Hours</th><th>Note</th></tr></thead><tbody>${detail.map(d => `<tr><td>${esc(d[0])}</td><td>${esc(fmtDate(d[1]))}</td><td>${esc(d[2])}</td><td>${esc(d[3])}</td><td class="r">${esc(d[4])}</td><td>${esc(d[5])}</td></tr>`).join('')}</tbody></table>`, `Hours ${from} to ${to}`);
@@ -3371,14 +3380,14 @@ async function officeNumbers() {
 }
 
 /* ---------- printing ---------- */
-const PRINT_CSS = `@page{size:letter;margin:0.5in}#print-area{font:10.5pt/1.4 Archivo,Arial,sans-serif;color:#000}
+const PRINT_CSS = `@page{size:letter;margin:0.5in}#print-area{font:10.5pt/1.4 Plex,Arial,sans-serif;color:#000}
   #print-area table{width:100%;border-collapse:collapse;margin-top:14px}#print-area th,#print-area td{border-bottom:1px solid #aaa;padding:4px 6px;text-align:left;vertical-align:top;background:none}
   #print-area th{border-bottom:1.5px solid #000;font-weight:700}#print-area .r{text-align:right}#print-area .sec td{font-weight:700;border-bottom:1px solid #000;padding-top:10px}
-  #print-area h1{font:700 22pt/1.1 "Archivo Cond",Arial,sans-serif;margin:0 0 4px}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start;gap:24px}
+  #print-area h1{font:700 22pt/1.1 "Plex Cond",Arial,sans-serif;margin:0 0 4px}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start;gap:24px}
   #print-area .hdr img{width:2.3in;height:auto}#print-area .two{display:flex;gap:28px;margin-top:20px}#print-area .two>div{flex:1}
-  #print-area h3{font:700 9pt/1.2 Archivo,Arial,sans-serif;color:#444;margin:0 0 3px}#print-area .tot{width:3.1in;margin:12px 0 0 auto}
+  #print-area h3{font:700 9pt/1.2 Plex,Arial,sans-serif;color:#444;margin:0 0 3px}#print-area .tot{width:3.1in;margin:12px 0 0 auto}
   #print-area .tot div{display:flex;justify-content:space-between;padding:2px 0}#print-area .tot .big{font-size:13pt;font-weight:700;border-top:1.5px solid #000;padding-top:5px;margin-top:4px}
-  #print-area .note{margin-top:24px;font-size:9.5pt;color:#222;white-space:pre-line}#print-area .void{font:700 16pt/1 Archivo,Arial,sans-serif;color:#B8070C;border:2px solid #B8070C;padding:4px 10px;display:inline-block;margin-top:8px}`;
+  #print-area .note{margin-top:24px;font-size:9.5pt;color:#222;white-space:pre-line}#print-area .void{font:700 16pt/1 Plex,Arial,sans-serif;color:#B8070C;border:2px solid #B8070C;padding:4px 10px;display:inline-block;margin-top:8px}`;
 // Prints a letter-size document. The page margin is zero so the browser has no room for its own
 // date, time, page title and web address; a spacer row at the top and bottom of every page puts the margins back.
 function printDoc(html, title) {
@@ -3553,7 +3562,7 @@ function paymentDialog(inv, after) {
   const bal = Number(inv.balance);
   const REF = { cash: ['Note', 'Optional'], check: ['Check number', ''], card: ['Last 4 digits or approval code', 'Optional'], other: ['How they paid', 'ACH, Zelle, trade'] };
   let method = 'cash';
-  openDialog(`Payment on invoice #${inv.id}`, `<form id="payf"><p>Balance due <b style="font:700 22px/1 var(--cond)">${money(bal)}</b></p>
+  openDialog(`Payment on invoice #${inv.id}`, `<form id="payf"><p>Balance due <b style="font:800 28px/1 var(--disp)">${money(bal)}</b></p>
     <label>How they paid</label><div class="seg" id="pmeth" style="margin:0 0 14px">${Object.entries(PAY).map(([k, v]) => `<button type="button" data-m="${k}" class="${k === method ? 'on' : ''}">${v}</button>`).join('')}</div>
     <div class="grid2"><div class="field"><label for="pa">Amount</label><input id="pa" name="amount" inputmode="decimal" value="${bal.toFixed(2)}" required></div>
       <div class="field"><label for="pd">Date</label><input id="pd" name="paid_on" type="date" value="${todayStr()}" required></div></div>

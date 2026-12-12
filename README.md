@@ -106,13 +106,18 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
 - **My notes** (everyone): private notes that only the person who wrote them can see, not even the admin. Each note has typed text, a sketch pad (finger, Apple Pencil or mouse; five pen colors, three widths, eraser, undo), and photos from the camera. Snap a photo makes a new note straight from the camera. Notes save as you go, can be pinned to the top, and are searchable. They are left out of backups and downloads so they stay private.
 - **Look:** Archivo type throughout (narrow for headings and buttons, regular for reading), buttons with a firmer edge, and a one-row schedule toolbar.
 
+### Phase 7: Flag fleet look
+- **Look:** navy bar across the top with the main pages and a red stripe under it; "More" opens the full menu. iPad portrait and phones keep the tab bar along the bottom.
+- **Type:** Big Shoulders for headings and big numbers, IBM Plex Sans for everything else (both hosted with the app). Square corners, flat buttons, navy heading bars on panels.
+- **Dashboard:** the date and scan box sit in a navy block beside the trucks photo. Office to-do reads like a ledger and only shows for admin and office; the database also refuses money data (invoices, payments, bills, parts orders, money reports) to techs.
+
 ## How it's built
 
 - `index.html`, `app.js`: the whole app, plain JavaScript with no build step
 - `config.js`: the Supabase project address and publishable key
 - `vendor/`: pinned copies of supabase-js, JsBarcode, html5-qrcode and PapaParse
 - Database and logins: Supabase (Postgres with row-level security). Employee logins are created by the `employees` Edge Function, so the service key never reaches a device.
-- `brand/`: logo and photo; `fonts/`: Archivo (SIL Open Font License); `vendor/icons.js`: Lucide icons (ISC)
+- `brand/`: logo and photo; `fonts/`: Big Shoulders and IBM Plex Sans (SIL Open Font License); `vendor/icons.js`: Lucide icons (ISC)
 - `supabase/functions/employees`: the employee login function
 - `supabase/functions/backup`: the weekly backup function
 - Hosting: GitHub Pages from the `main` branch
