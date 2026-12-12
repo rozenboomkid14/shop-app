@@ -425,6 +425,13 @@ input[readonly]{background:var(--head);color:var(--ink2)}
 .quickadd input[type=text],.quickadd #nqt{flex:1 1 320px;min-height:48px;font-size:17px}
 .quickadd .check{margin:0 4px}
 .sched.solo{grid-template-columns:minmax(0,1fr)}
+.sheet>.one:first-child>.panel{border-top:0}
+.sheet>.one{border-bottom:1px solid var(--line)}
+.sheet>.one+.panel{border-top:0}
+fieldset.addr{border:1px solid var(--line);border-radius:var(--rp);padding:12px 14px 0;margin:2px 0 14px;min-width:0}
+fieldset.addr legend{font:700 15.5px/1 var(--cond);color:var(--ink);padding:0 6px;margin-left:-6px}
+.addr3{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1.2fr);gap:0 12px}
+@media (max-width:480px){.addr3{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.addr3 .field:first-child{grid-column:1/-1}}
 .shead{display:flex;flex-wrap:wrap;align-items:flex-end;gap:0 24px;margin:0 0 14px}
 .shead>.ph{flex:1 1 100%;margin-bottom:14px}
 .toolbar{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px}

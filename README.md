@@ -97,6 +97,9 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
 
 - **Schedule:** "Just me" shows only your own row (techs start there; the office starts on Everyone). Full screen hides the menus and shows just the board with a clock, for a TV or an iPad on the wall. It refreshes itself and moves to the new week on Monday.
 - **Needs done:** a list of chores and fixes around the shop. Anyone can add to it and check things off; urgent items and anything past due show first. Items can be given to someone, have a due date, and repeat every day, week or month (checking one off puts the next one on the list). Only the office or the person who added an item can delete it. The top five show on the dashboard.
+- **Counter sales:** a plain sale screen (who it's sold to, items scanned, total). Check out makes the sale and opens the payment window right away, and it prints as a sales receipt with the payment method instead of an invoice. Arrived special orders for that customer can be added.
+- **Billing address** on every customer, including ones added from the customer picker. It prints in the Bill To and Sold To boxes.
+- **Printouts** have no browser date, time or web address across the top (the page margin is built into the printout instead), and the printout is named after the document when saved as a PDF.
 - **Look:** Archivo type throughout (narrow for headings and buttons, regular for reading), buttons with a firmer edge, and a one-row schedule toolbar.
 
 ## How it's built

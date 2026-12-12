@@ -322,8 +322,11 @@ function pickCustomer() {
   return new Promise(res => {
     let done = false, t = 0;
     openDialog('Choose a customer', `<input id="cq" placeholder="Search customers" autocomplete="off"><div id="cr" style="margin-top:8px"></div>
-      <details style="margin-top:12px"><summary class="btn quiet">${icon('plus')}New customer</summary><form id="cnew" style="margin-top:10px"><div class="field"><label for="cn1">Name</label><input id="cn1" name="name" required></div><div class="field"><label for="cn2">Phone</label><input id="cn2" name="phone" type="tel"></div><button class="primary">Add customer</button></form></details>`,
-      { onClose: () => { if (!done) res(null); } });
+      <details style="margin-top:12px"><summary class="btn quiet">${icon('plus')}New customer</summary><form id="cnew" style="margin-top:10px">
+        <div class="grid2"><div class="field"><label for="cn1">Name</label><input id="cn1" name="name" required></div><div class="field"><label for="cn2">Phone</label><input id="cn2" name="phone" type="tel"></div>
+        <div class="field"><label for="cn3">Email</label><input id="cn3" name="email" type="email"></div><div class="field"><label for="cn4">Terms</label><input id="cn4" name="terms" list="termlist2" placeholder="Due on receipt"><datalist id="termlist2"><option value="Due on receipt"><option value="Net 15"><option value="Net 30"><option value="COD"></datalist></div></div>
+        ${billingFields()}<button class="primary">Add customer</button></form></details>`,
+      { onClose: () => { if (!done) res(null); }, wide: true });
     const inp = $('#cq', dlg), out = $('#cr', dlg);
     const run = async () => {
       let qb = sb.from('customers').select('id, name, phone, city').eq('active', true).order('name').limit(40);
@@ -336,7 +339,7 @@ function pickCustomer() {
     $('#cnew', dlg).onsubmit = guard(async e => {
       e.preventDefault();
       const v = fd(e.target);
-      const c = await q(sb.from('customers').insert({ name: v.name, phone: blank(v.phone) }).select('id, name, phone').single());
+      const c = await q(sb.from('customers').insert({ name: v.name, phone: blank(v.phone), email: blank(v.email), terms: blank(v.terms), address: blank(v.address), city: blank(v.city), state: blank(v.state), zip: blank(v.zip) }).select('id, name, phone').single());
       done = true; closeDialog(); res(c);
     });
     run().catch(fail);
@@ -1580,6 +1583,7 @@ async function viewWO(id, token) {
   if (!live(token)) return;
   if (!wo) { main.innerHTML = '<div class="panel"><div class="empty"><b>That work order wasn’t found</b><a href="#workorders">Back to work orders</a></div></div>'; return; }
   const inv = invs[0] || null;
+  const cs = !!wo.counter_sale;
   const isEst = wo.kind === 'estimate' || wo.kind === 'declined';
   const locked = !!inv || (wo.status === 'invoiced' && !staff);
   const dis = locked ? 'disabled' : '';
@@ -1587,34 +1591,41 @@ async function viewWO(id, token) {
   const techs = state.people.filter(p => p.active || p.id === wo.assigned_to);
   const statusOpts = Object.entries(STATUS).filter(([k]) => k !== 'invoiced' || wo.status === 'invoiced');
   const word = woWord(wo);
-  main.innerHTML = `${ph(`${word} #${wo.id}`, `Opened ${fmtDate((wo.created_at || '').slice(0, 10))}`, `
+  const csHead = () => ph(`Counter sale #${wo.id}`, `Started ${fmtDate((wo.created_at || '').slice(0, 10))}`, `
+      ${staff ? (inv ? `<a class="btn" href="#invoice-${inv.id}">${icon('invoices')}Sales receipt #${inv.id}</a><button id="wrcpt">${icon('print')}Print receipt</button>` : `<button class="primary" id="wcheckout">${icon('money')}Check out</button>`) : ''}
+      ${staff && !inv ? `<button class="quiet danger" id="wdel">${icon('trash')}Delete</button>` : ''}`);
+  main.innerHTML = `${cs ? csHead() : ph(`${word} #${wo.id}`, `Opened ${fmtDate((wo.created_at || '').slice(0, 10))}`, `
       ${isEst ? '' : `<select id="wst" style="width:auto" ${dis} aria-label="Status">${statusOpts.map(([k, v]) => `<option value="${k}" ${k === wo.status ? 'selected' : ''}>${v}</option>`).join('')}</select>`}
       ${staff && !isEst ? (inv ? `<a class="btn" href="#invoice-${inv.id}">${icon('invoices')}Invoice #${inv.id}</a>` : `<button class="primary" id="winv">${icon('invoices')}Create invoice</button>`) : ''}
       <button id="wprint">${icon('print')}Print</button>${staff && (parts.length || labor.length) ? `<button id="wsavejob">Save as saved job</button>` : ''}${staff && !inv ? `<button class="quiet danger" id="wdel">${icon('trash')}Delete</button>` : ''}`)}
     ${wo.kind === 'estimate' ? `<div class="notice info">${icon('estimate')}<span>This is an estimate. Parts on it stay in stock until the customer approves.</span><span class="acts"><button class="mini" id="edecl">Customer declined</button><button class="primary mini" id="eappr">${icon('check')}Approved, make it a work order</button></span></div>` : ''}
     ${wo.kind === 'declined' ? `<div class="notice">${icon('ban')}<span>The customer declined this estimate.</span><span class="acts"><button class="mini" id="ereopen">${icon('undo')}Reopen estimate</button></span></div>` : ''}
-    ${inv ? `<div class="notice info">${icon('invoices')}<span>Billed on invoice #${inv.id}. ${Number(inv.balance) > 0 ? `${money(inv.balance)} still owed.` : 'Paid in full.'} To change parts or labor, void the invoice first.</span><span class="acts"><a class="btn mini" href="#invoice-${inv.id}">Open invoice</a></span></div>`
+    ${inv && cs ? `<div class="notice info">${icon('invoices')}<span>Checked out on sales receipt #${inv.id}. ${Number(inv.balance) > 0 ? `${money(inv.balance)} still owed.` : 'Paid in full.'}</span><span class="acts"><a class="btn mini" href="#invoice-${inv.id}">Open receipt</a></span></div>`
+      : inv ? `<div class="notice info">${icon('invoices')}<span>Billed on invoice #${inv.id}. ${Number(inv.balance) > 0 ? `${money(inv.balance)} still owed.` : 'Paid in full.'} To change parts or labor, void the invoice first.</span><span class="acts"><a class="btn mini" href="#invoice-${inv.id}">Open invoice</a></span></div>`
       : wo.status === 'invoiced' ? `<div class="notice">${staff ? 'Marked invoiced. Techs can no longer change this work order.' : 'Invoiced and locked. Ask the office to make changes.'}</div>` : ''}
-    <div class="sheet"><div class="cols2">
+    <div class="sheet"><div class="${cs ? 'one' : 'cols2'}">
+      ${cs ? `<section class="panel"><div class="hd"><h2>Sold to</h2>${locked ? '' : `<button class="quiet" id="wcust">Change customer</button>`}<span class="saved" id="sv0"></span></div><div class="bd">
+        <p style="margin:0 0 12px"><a href="#customer-${wo.customers.id}"><b>${esc(wo.customers.name)}</b></a>${custAddr(wo.customers) ? `<br>${custAddr(wo.customers)}` : ''}${wo.customers.phone ? `<br>${esc(wo.customers.phone)}` : ''}${wo.customers.tax_exempt ? '<br><span class="tag">Tax exempt</span>' : ''}</p>
+        <div class="grid2" data-sv="sv0"><div class="field" style="margin:0"><label for="e3">P.O. number</label><input id="e3" name="po_number" value="${esc(wo.po_number || '')}" ${dis} placeholder="If they gave one"></div></div></div></section>` : `
       <section class="panel"><div class="hd"><h2><a href="#customer-${wo.customers.id}">${esc(wo.customers.name)}</a></h2><span class="saved" id="sv0"></span></div><div class="bd"><dl class="facts">
         ${wo.customers.phone ? `<dt>Phone</dt><dd>${esc(wo.customers.phone)}</dd>` : ''}${wo.customers.terms ? `<dt>Terms</dt><dd>${esc(wo.customers.terms)}</dd>` : ''}${wo.customers.tax_exempt ? '<dt>Tax</dt><dd>Exempt</dd>' : ''}
         <dt>Unit</dt><dd>${esc(unitLabel(wo.units) || 'None')}</dd>${wo.units?.vin ? `<dt>VIN</dt><dd>${esc(wo.units.vin)}</dd>` : ''}</dl>
         <div class="grid3" style="margin-top:14px" data-sv="sv0"><div class="field"><label for="e3">PO number</label><input id="e3" name="po_number" value="${esc(wo.po_number || '')}" ${dis}></div>
         <div class="field"><label for="e4">Mileage</label><input id="e4" name="mileage" inputmode="numeric" value="${wo.mileage ?? ''}" ${dis}></div>
-        <div class="field"><label for="e5">Engine hours</label><input id="e5" name="engine_hours" inputmode="decimal" value="${wo.engine_hours ?? ''}" ${dis}></div></div></div></section>
+        <div class="field"><label for="e5">Engine hours</label><input id="e5" name="engine_hours" inputmode="decimal" value="${wo.engine_hours ?? ''}" ${dis}></div></div></div></section>`}
       <section class="panel" ${noSched ? 'hidden' : ''}><div class="hd"><h2>Schedule</h2><span class="saved" id="sv1"></span></div><div class="bd"><div class="grid2" data-sv="sv1">
         <div class="field"><label for="e1">Tech</label><select id="e1" name="assigned_to" ${dis}><option value="">Unassigned</option>${techs.map(p => `<option value="${p.id}" ${p.id === wo.assigned_to ? 'selected' : ''}>${esc(p.full_name)}</option>`).join('')}</select></div>
         <div class="field"><label for="e2">Day</label><input id="e2" type="date" name="scheduled_date" value="${esc(wo.scheduled_date || '')}" ${dis}></div>
         <div class="field"><label for="e6">Estimated hours</label><input id="e6" name="est_hours" inputmode="decimal" value="${wo.est_hours ?? ''}" ${dis}></div>
         <div class="field"><label for="e7">Days it takes</label><input id="e7" name="sched_days" type="number" min="1" max="14" inputmode="numeric" value="${wo.sched_days || 1}" ${dis}></div></div></div></section></div>
-    <section class="panel"><div class="hd"><h2>Parts</h2>${locked ? '' : `<button class="quiet" id="wpsearch">${icon('search')}Search parts</button><button class="quiet" id="wpns">${icon('plus')}Non-stock part</button>${staff ? `<button class="quiet" id="wpjob">${icon('estimate')}Saved job</button>` : ''}`}</div>
+    <section class="panel"><div class="hd"><h2>${cs ? 'Items sold' : 'Parts'}</h2>${locked ? '' : `<button class="quiet" id="wpsearch">${icon('search')}Search parts</button><button class="quiet" id="wpns">${icon('plus')}${cs ? 'Item not in stock' : 'Non-stock part'}</button>${staff && !cs ? `<button class="quiet" id="wpjob">${icon('estimate')}Saved job</button>` : ''}`}</div>
       ${locked ? '' : `<div class="bd" style="padding-bottom:14px"><form id="wpf" class="scanbox"><input id="wpc" placeholder="Scan or type a barcode or part number" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" aria-label="Barcode or part number"><button class="primary">Add</button><button type="button" id="wpcam">${icon('camera')}Camera</button></form></div>`}
       <div id="wparts"></div></section>
     ${staff && !isEst ? '<section class="panel" id="wso" hidden></section>' : ''}
-    <section class="panel" id="wlabor"></section>
+    <section class="panel" id="wlabor" ${cs && !labor.length ? 'hidden' : ''}></section>
     <section class="panel wototal" id="wtotal"></section>
-    <section class="panel" id="wphotos"></section>
-    <section class="panel"><div class="hd"><h2>Complaint, cause, correction</h2><span class="saved" id="sv2"></span></div><div class="bd" data-sv="sv2">
+    <section class="panel" id="wphotos" ${cs ? 'hidden' : ''}></section>
+    <section class="panel" ${cs ? 'hidden' : ''}><div class="hd"><h2>Complaint, cause, correction</h2><span class="saved" id="sv2"></span></div><div class="bd" data-sv="sv2">
       <div class="field"><label for="c1">Complaint</label><textarea id="c1" name="complaint" ${dis}>${esc(wo.complaint || '')}</textarea></div>
       <div class="field"><label for="c2">Cause</label><textarea id="c2" name="cause" ${dis}>${esc(wo.cause || '')}</textarea></div>
       <div class="field"><label for="c3">Correction</label><textarea id="c3" name="correction" ${dis}>${esc(wo.correction || '')}</textarea></div>
@@ -1650,9 +1661,36 @@ async function viewWO(id, token) {
       await saveField({ [n]: val }, $('#' + el.closest('[data-sv]').dataset.sv));
     });
   });
-  $('#wprint').onclick = () => printWO(wo, parts, labor);
+  const wpr = $('#wprint'); if (wpr) wpr.onclick = () => printWO(wo, parts, labor);
   const wsj = $('#wsavejob'); if (wsj) wsj.onclick = () => newJobDialog(id);
-  photosPanel($('#wphotos'), id, true).catch(fail);
+  if (!cs) photosPanel($('#wphotos'), id, true).catch(fail);
+  const wco = $('#wcheckout');
+  if (wco) wco.onclick = guard(async () => {
+    if (!parts.length && !labor.length) { toast('Scan or add what they’re buying first', 'err'); return; }
+    wco.disabled = true;
+    try {
+      const invId = await q(sb.rpc('create_invoice', { p_work_order_id: id }));
+      state.payNow = invId;
+      location.hash = 'invoice-' + invId;
+    } finally { wco.disabled = false; }
+  });
+  const wrc = $('#wrcpt');
+  if (wrc) wrc.onclick = guard(async () => {
+    const [i2, l2, p2] = await Promise.all([
+      q(sb.from('invoices').select('*, customers(*)').eq('id', inv.id).single()),
+      q(sb.from('invoice_lines').select('*').eq('invoice_id', inv.id).order('sort')),
+      q(sb.from('payments').select('*').eq('invoice_id', inv.id).order('paid_on').order('id')),
+    ]);
+    printReceipt(i2, l2, p2);
+  });
+  const wcu = $('#wcust');
+  if (wcu) wcu.onclick = guard(async () => {
+    const c2 = await pickCustomer();
+    if (!c2 || c2.id === wo.customers.id) return;
+    await q(sb.from('work_orders').update({ customer_id: c2.id, unit_id: null }).eq('id', id));
+    ok(`Sold to ${c2.name}`);
+    route();
+  });
   const wdel = $('#wdel');
   if (wdel) wdel.onclick = guard(async () => {
     if (!await confirmBox('Delete work order', `Delete work order #${id}? Its parts go back into stock.`, 'Delete', true)) return;
@@ -1665,7 +1703,7 @@ async function viewWO(id, token) {
     const pt = parts.reduce((a, p) => a + r2(p.qty * p.unit_price), 0), lt = labor.reduce((a, l) => a + r2(l.hours * l.rate), 0);
     const tx = taxOf(parts, labor, wo.customers.tax_exempt);
     const showTax = tx.rate > 0;
-    $('#wtotal').innerHTML = `<div class="sumbox"><div><span>Parts</span><span>${money(pt)}</span></div><div><span>Labor</span><span>${money(lt)}</span></div>
+    $('#wtotal').innerHTML = `<div class="sumbox">${cs && !lt ? `<div><span>Subtotal</span><span>${money(pt)}</span></div>` : `<div><span>Parts</span><span>${money(pt)}</span></div><div><span>Labor</span><span>${money(lt)}</span></div>`}
       ${showTax ? `<div><span>${wo.customers.tax_exempt ? 'Sales tax, exempt' : `Sales tax ${qf(tx.rate)}%`}</span><span>${money(tx.tax)}</span></div>` : ''}
       <div class="t"><span>${showTax ? 'Total' : 'Total before tax'}</span><span>${money(pt + lt + tx.tax)}</span></div></div>`;
   };
@@ -1717,9 +1755,9 @@ async function viewWO(id, token) {
     if (!box) return;
     const sos = await q(sb.from('special_orders').select('*, vendors(name)').eq('customer_id', wo.customers.id).in('status', ['to_order', 'ordered', 'arrived']).order('id'));
     if (!live(token)) return;
-    box.hidden = !sos.length;
-    if (!sos.length) return;
-    const arrived = sos.filter(o => o.status === 'arrived'), waiting = sos.filter(o => o.status !== 'arrived');
+    const arrived = sos.filter(o => o.status === 'arrived'), waiting = cs ? [] : sos.filter(o => o.status !== 'arrived');
+    box.hidden = !arrived.length && !waiting.length;
+    if (box.hidden) return;
     box.innerHTML = `<div class="hd"><h2>Special orders for ${esc(wo.customers.name)}</h2><a class="btn quiet" href="#orders">${icon('orders')}Parts orders</a></div>
       ${arrived.length ? `<div class="notice ok-n">${icon('arrived')}${arrived.length} part${arrived.length === 1 ? ' has' : 's have'} arrived for this customer</div>
         <table class="stack"><thead><tr><th class="chk"></th><th>Part</th><th class="num">Qty</th><th>Vendor</th><th class="num">Price</th></tr></thead><tbody>
@@ -1747,7 +1785,7 @@ async function viewWO(id, token) {
         <td><span class="qty"><button data-dec="${i}" ${dis} aria-label="One less">−</button><input data-q="${i}" value="${qf(p.qty)}" inputmode="decimal" ${dis} aria-label="Quantity"><button data-inc="${i}" ${dis} aria-label="One more">+</button></span></td>
         <td class="num">${staff && !locked ? `<input data-p="${i}" value="${Number(p.unit_price).toFixed(2)}" inputmode="decimal" style="width:104px;text-align:right" aria-label="Price">` : money(p.unit_price)}</td>
         <td class="num">${money(p.qty * p.unit_price)}</td><td class="num">${locked ? '' : `<button class="quiet danger icon-only" data-rm="${i}" aria-label="Remove">${icon('trash')}</button>`}</td></tr>`).join('')}</tbody></table></div>
-      <div class="totals"><span class="muted">Taxable ${money(taxable)}</span><span>Parts <b>${money(total)}</b></span></div>` : '<p class="empty">No parts yet. Scan a barcode to add one.</p>';
+      <div class="totals"><span class="muted">Taxable ${money(taxable)}</span><span>${cs ? 'Items' : 'Parts'} <b>${money(total)}</b></span></div>` : `<p class="empty">${cs ? 'Nothing rung up yet. Scan a barcode or search for a part.' : 'No parts yet. Scan a barcode to add one.'}</p>`;
     renderTotals();
     const setQty = async (i, n) => {
       const p = parts[i];
@@ -1829,7 +1867,7 @@ function printWO(wo, parts, labor = []) {
   const ltotal = labor.reduce((s, l) => s + r2(l.hours * l.rate), 0);
   const tx = taxOf(parts, labor, wo.customers.tax_exempt);
   const isEst = wo.kind === 'estimate' || wo.kind === 'declined';
-  $('#print-area').innerHTML = `<style>@page{size:letter;margin:0.5in}#print-area{font:11pt/1.4 Archivo,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin-top:12px}#print-area th,#print-area td{border-bottom:1px solid #999;padding:4px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 20pt/1.1 "Archivo Cond",Arial,sans-serif;margin:0}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start}#print-area img{width:2.4in;height:auto}</style>
+  printDoc(`<style>#print-area{font:11pt/1.4 Archivo,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin-top:12px}#print-area th,#print-area td{border-bottom:1px solid #999;padding:4px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 20pt/1.1 "Archivo Cond",Arial,sans-serif;margin:0}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start}#print-area img{width:2.4in;height:auto}</style>
     <div class="hdr"><img src="brand/logo.png" alt="${esc(state.settings.shop_name)}"><div style="text-align:right"><h1>${woWord(wo)} #${wo.id}</h1>${isEst ? '' : esc(STATUS[wo.status]) + '<br>'}${fmtDate((wo.created_at || '').slice(0, 10))}${state.settings.shop_phone ? `<br>${esc(state.settings.shop_phone)}` : ''}</div></div>
     <p><b>${esc(wo.customers.name)}</b><br>${esc(wo.customers.phone || '')}</p>
     <p>${esc(unitLabel(wo.units))}${wo.units?.vin ? `<br>VIN ${esc(wo.units.vin)}` : ''}${wo.mileage ? `<br>${qf(wo.mileage)} miles` : ''}${wo.engine_hours ? `<br>${qf(wo.engine_hours)} engine hours` : ''}${wo.po_number ? `<br>PO ${esc(wo.po_number)}` : ''}</p>
@@ -1840,8 +1878,7 @@ function printWO(wo, parts, labor = []) {
     ${labor.length ? `<table><thead><tr><th>Labor</th><th class="r">Hours</th><th class="r">Rate</th><th class="r">Total</th></tr></thead><tbody>${labor.map(l => `<tr><td>${esc(l.description)}</td><td class="r">${h2(l.hours)}</td><td class="r">${money(l.rate)}</td><td class="r">${money(l.hours * l.rate)}</td></tr>`).join('')}
     <tr><td colspan="3" class="r"><b>Labor</b></td><td class="r"><b>${money(ltotal)}</b></td></tr></tbody></table>` : ''}
     ${tx.rate > 0 ? `<p style="text-align:right;margin:14px 0 0">Tax ${wo.customers.tax_exempt ? '(exempt)' : `${qf(tx.rate)}%`} ${money(tx.tax)}</p>` : ''}
-    <p style="text-align:right;font-size:14pt;margin-top:6px"><b>${tx.rate > 0 ? 'Total' : 'Total before tax'} ${money(total + ltotal + tx.tax)}</b></p>`;
-  setTimeout(() => window.print(), 300);
+    <p style="text-align:right;font-size:14pt;margin-top:6px"><b>${tx.rate > 0 ? 'Total' : 'Total before tax'} ${money(total + ltotal + tx.tax)}</b></p>`, `${woWord(wo)} ${wo.id}`);
 }
 
 /* ---------- Saved jobs (parts and labor added in one tap) ---------- */
@@ -2033,17 +2070,22 @@ async function viewCustomers(_, token) {
   $('#cadd').onclick = () => customerDialog(null, c => { location.hash = 'customer-' + c.id; });
   await load();
 }
+// Billing address: prints in the Bill To box on invoices and statements
+function billingFields(c = {}) {
+  return `<fieldset class="addr"><legend>Billing address</legend>
+    <div class="field"><label for="ba1">Street or PO box</label><textarea id="ba1" name="address" rows="2" style="min-height:64px" placeholder="Street, suite or PO box" autocomplete="street-address">${esc(c.address || '')}</textarea></div>
+    <div class="addr3"><div class="field"><label for="ba2">City</label><input id="ba2" name="city" value="${esc(c.city || '')}" autocomplete="address-level2"></div>
+      <div class="field"><label for="ba3">State</label><input id="ba3" name="state" value="${esc(c.state || '')}" maxlength="20" autocomplete="address-level1"></div>
+      <div class="field"><label for="ba4">ZIP</label><input id="ba4" name="zip" inputmode="numeric" value="${esc(c.zip || '')}" autocomplete="postal-code"></div></div></fieldset>`;
+}
 function customerFields(c = {}) {
   return `<div class="grid2">
     <div class="field"><label for="f1">Name</label><input id="f1" name="name" value="${esc(c.name || '')}" required></div>
     <div class="field"><label for="f2">Contact person</label><input id="f2" name="contact_name" value="${esc(c.contact_name || '')}"></div>
     <div class="field"><label for="f3">Phone</label><input id="f3" name="phone" type="tel" value="${esc(c.phone || '')}"></div>
-    <div class="field"><label for="f4">Email</label><input id="f4" name="email" type="email" value="${esc(c.email || '')}"></div>
-    <div class="field"><label for="f5">Street</label><input id="f5" name="address" value="${esc(c.address || '')}"></div>
-    <div class="field"><label for="f6">City</label><input id="f6" name="city" value="${esc(c.city || '')}"></div>
-    <div class="field"><label for="f7">State</label><input id="f7" name="state" value="${esc(c.state || '')}"></div>
-    <div class="field"><label for="f8">ZIP</label><input id="f8" name="zip" inputmode="numeric" value="${esc(c.zip || '')}"></div>
-    <div class="field"><label for="f9">Terms</label><input id="f9" name="terms" list="termlist" value="${esc(c.terms || '')}"><datalist id="termlist"><option value="Due on receipt"><option value="Net 15"><option value="Net 30"><option value="COD"></datalist></div></div>
+    <div class="field"><label for="f4">Email</label><input id="f4" name="email" type="email" value="${esc(c.email || '')}"></div></div>
+    ${billingFields(c)}
+    <div class="grid2"><div class="field"><label for="f9">Terms</label><input id="f9" name="terms" list="termlist" value="${esc(c.terms || '')}"><datalist id="termlist"><option value="Due on receipt"><option value="Net 15"><option value="Net 30"><option value="COD"></datalist></div></div>
     <div class="field"><label for="f10">Notes</label><textarea id="f10" name="notes">${esc(c.notes || '')}</textarea></div>
     <label class="check"><input type="checkbox" name="tax_exempt" ${c.tax_exempt ? 'checked' : ''}>Tax exempt</label>`;
 }
@@ -2108,7 +2150,7 @@ async function viewCustomer(id, token) {
     <div class="cols2">
       <section class="panel"><div class="hd"><h2>Contact</h2></div><div class="bd"><dl class="facts">
         ${c.contact_name ? `<dt>Contact</dt><dd>${esc(c.contact_name)}</dd>` : ''}${c.phone ? `<dt>Phone</dt><dd>${esc(c.phone)}</dd>` : ''}${c.email ? `<dt>Email</dt><dd>${esc(c.email)}</dd>` : ''}
-        ${addr ? `<dt>Address</dt><dd>${esc(addr)}</dd>` : ''}<dt>Terms</dt><dd>${esc(c.terms || 'Not set')}</dd><dt>Tax</dt><dd>${c.tax_exempt ? 'Exempt' : 'Taxable'}</dd></dl>
+        ${addr ? `<dt>Billing address</dt><dd>${custAddr(c)}</dd>` : ''}<dt>Terms</dt><dd>${esc(c.terms || 'Not set')}</dd><dt>Tax</dt><dd>${c.tax_exempt ? 'Exempt' : 'Taxable'}</dd></dl>
         ${c.notes ? `<p style="margin:14px 0 0">${esc(c.notes)}</p>` : ''}</div></section>
       <section class="panel"><div class="hd"><h2>Units</h2><button class="quiet" id="unew">${icon('plus')}New unit</button></div>
         ${units.length ? `<table class="stack"><thead><tr><th>Unit</th><th>Vehicle</th><th>VIN</th><th></th></tr></thead><tbody>
@@ -2932,11 +2974,10 @@ const TIME = {
     };
     const pp = $('#pprint', pane);
     if (pp) pp.onclick = () => {
-      $('#print-area').innerHTML = `<style>@page{size:letter;margin:0.5in}#print-area{font:10.5pt/1.35 Archivo,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin:8px 0 18px}#print-area th,#print-area td{border-bottom:1px solid #aaa;padding:3px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 18pt/1.1 "Archivo Cond",Arial,sans-serif;margin:0 0 2px}#print-area img{width:2in;float:right}</style>
+      printDoc(`<style>#print-area{font:10.5pt/1.35 Archivo,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin:8px 0 18px}#print-area th,#print-area td{border-bottom:1px solid #aaa;padding:3px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 18pt/1.1 "Archivo Cond",Arial,sans-serif;margin:0 0 2px}#print-area img{width:2in;float:right}</style>
         <img src="brand/logo.png" alt=""><h1>Hours, ${esc(rangeText)}</h1><p>${esc(state.settings.shop_name)}. Overtime after ${qf(state.settings.ot_after || 40)} hours a week.</p>
         <table><thead><tr><th>Employee</th><th class="r">Regular</th><th class="r">Overtime</th><th class="r">Total</th></tr></thead><tbody>${list.map(e => `<tr><td>${esc(e.name)}</td><td class="r">${h2(e.reg)}</td><td class="r">${h2(e.ot)}</td><td class="r">${h2(e.reg + e.ot)}</td></tr>`).join('')}<tr><td><b>Everyone</b></td><td class="r"><b>${h2(T.reg)}</b></td><td class="r"><b>${h2(T.ot)}</b></td><td class="r"><b>${h2(T.reg + T.ot)}</b></td></tr></tbody></table>
-        <table><thead><tr><th>Employee</th><th>Date</th><th>In</th><th>Out</th><th class="r">Hours</th><th>Note</th></tr></thead><tbody>${detail.map(d => `<tr><td>${esc(d[0])}</td><td>${esc(fmtDate(d[1]))}</td><td>${esc(d[2])}</td><td>${esc(d[3])}</td><td class="r">${esc(d[4])}</td><td>${esc(d[5])}</td></tr>`).join('')}</tbody></table>`;
-      setTimeout(() => window.print(), 250);
+        <table><thead><tr><th>Employee</th><th>Date</th><th>In</th><th>Out</th><th class="r">Hours</th><th>Note</th></tr></thead><tbody>${detail.map(d => `<tr><td>${esc(d[0])}</td><td>${esc(fmtDate(d[1]))}</td><td>${esc(d[2])}</td><td>${esc(d[3])}</td><td class="r">${esc(d[4])}</td><td>${esc(d[5])}</td></tr>`).join('')}</tbody></table>`, `Hours ${from} to ${to}`);
     };
   },
 };
@@ -2961,15 +3002,26 @@ const PRINT_CSS = `@page{size:letter;margin:0.5in}#print-area{font:10.5pt/1.4 Ar
   #print-area h3{font:700 9pt/1.2 Archivo,Arial,sans-serif;color:#444;margin:0 0 3px}#print-area .tot{width:3.1in;margin:12px 0 0 auto}
   #print-area .tot div{display:flex;justify-content:space-between;padding:2px 0}#print-area .tot .big{font-size:13pt;font-weight:700;border-top:1.5px solid #000;padding-top:5px;margin-top:4px}
   #print-area .note{margin-top:24px;font-size:9.5pt;color:#222;white-space:pre-line}#print-area .void{font:700 16pt/1 Archivo,Arial,sans-serif;color:#B8070C;border:2px solid #B8070C;padding:4px 10px;display:inline-block;margin-top:8px}`;
-function printHtml(html) {
-  $('#print-area').innerHTML = `<style>${PRINT_CSS}</style>${html}`;
-  setTimeout(() => window.print(), 300);
+// Prints a letter-size document. The page margin is zero so the browser has no room for its own
+// date, time, page title and web address; a spacer row at the top and bottom of every page puts the margins back.
+function printDoc(html, title) {
+  $('#print-area').innerHTML = `<table class="pgx"><thead><tr><td></td></tr></thead><tfoot><tr><td></td></tr></tfoot><tbody><tr><td>${html}</td></tr></tbody></table>
+    <style>@page{size:letter;margin:0}
+    #print-area table.pgx{width:100%;border-collapse:collapse;border:0;margin:0}
+    #print-area table.pgx>thead>tr>td,#print-area table.pgx>tfoot>tr>td{height:0.45in;padding:0;border:0;background:none}
+    #print-area table.pgx>tbody>tr>td{padding:0 0.5in;border:0;vertical-align:top;background:none;font:inherit}</style>`;
+  const before = document.title;
+  if (title) document.title = title;
+  const restore = () => { document.title = before; window.removeEventListener('afterprint', restore); };
+  window.addEventListener('afterprint', restore);
+  setTimeout(() => { window.print(); setTimeout(restore, 30000); }, 300);
 }
+function printHtml(html, title) { printDoc(`<style>${PRINT_CSS}</style>${html}`, title); }
 function shopBlock() {
   const s = state.settings;
   return `<b>${esc(s.shop_name)}</b>${s.shop_address ? `<br>${esc(s.shop_address).replace(/\n/g, '<br>')}` : ''}${s.shop_phone ? `<br>${esc(s.shop_phone)}` : ''}`;
 }
-const custAddr = c => [c.address, [[c.city, c.state].filter(Boolean).join(', '), c.zip].filter(Boolean).join(' ')].filter(x => x && String(x).trim()).map(esc).join('<br>');
+const custAddr = c => [c.address, [[c.city, c.state].filter(Boolean).join(', '), c.zip].filter(Boolean).join(' ')].filter(x => x && String(x).trim()).map(x => esc(String(x).trim()).replace(/\n/g, '<br>')).join('<br>');
 
 /* ---------- Counter sale ---------- */
 async function startCounterSale() {
@@ -3057,23 +3109,24 @@ async function agingPane(pane, token) {
 
 async function viewInvoice(id, token) {
   const [inv, lines, pays] = await Promise.all([
-    q(sb.from('invoices').select('*, customers(*)').eq('id', id).maybeSingle()),
+    q(sb.from('invoices').select('*, customers(*), work_orders(counter_sale)').eq('id', id).maybeSingle()),
     q(sb.from('invoice_lines').select('*').eq('invoice_id', id).order('sort')),
     q(sb.from('payments').select('*').eq('invoice_id', id).order('paid_on').order('id')),
   ]);
   if (!live(token)) return;
   if (!inv) { main.innerHTML = '<div class="panel"><div class="empty"><b>That invoice wasn’t found</b><a href="#invoices">Back to invoices</a></div></div>'; return; }
+  const cs = !!inv.work_orders?.counter_sale;
   const c = inv.customers, k = invKey(inv), isVoid = inv.status === 'void';
   const bal = Number(inv.balance), canPay = !isVoid && bal > 0;
   const partsL = lines.filter(l => l.kind !== 'labor'), laborL = lines.filter(l => l.kind === 'labor');
   const lineRow = l => `<tr><td>${l.kind === 'labor' ? esc(personName(l.employee_id)) : `<b>${esc(l.part_number || '')}</b>`}</td><td>${esc(l.description)}${l.taxable || inv.tax_exempt ? '' : ' <span class="tag">No tax</span>'}</td><td class="num">${l.kind === 'labor' ? h2(l.qty) + ' h' : qf(l.qty)}</td><td class="num">${money(l.unit_price)}</td><td class="num">${money(l.line_total)}</td></tr>`;
   const dueText = isVoid ? '' : bal <= 0 ? 'Paid in full' : `${money(bal)} due ${inv.due_date && inv.due_date !== inv.invoice_date ? fmtDate(inv.due_date) : 'on receipt'}`;
-  main.innerHTML = `${ph(`Invoice #${inv.id}`, `<span class="headline-status">${invBadge(inv)}<span class="${k === 'overdue' ? 'neg' : ''}">${esc(dueText)}</span></span><a href="#customer-${c.id}">${esc(c.name)}</a>${inv.work_order_id ? `, from <a href="#wo-${inv.work_order_id}">work order #${inv.work_order_id}</a>` : ''}`,
+  main.innerHTML = `${ph(`${cs ? 'Sales receipt' : 'Invoice'} #${inv.id}`, `<span class="headline-status">${invBadge(inv)}<span class="${k === 'overdue' ? 'neg' : ''}">${esc(dueText)}</span></span><a href="#customer-${c.id}">${esc(c.name)}</a>${inv.work_order_id ? `, from <a href="#wo-${inv.work_order_id}">${cs ? 'counter sale' : 'work order'} #${inv.work_order_id}</a>` : ''}`,
     `${canPay ? `<button class="primary" id="ipay">${icon('money')}Record payment</button>` : ''}<button id="iprint">${icon('print')}Print</button>${!isVoid && Number(inv.paid) === 0 ? `<button class="quiet danger" id="ivoid">${icon('ban')}Void</button>` : ''}`)}
     ${isVoid ? `<div class="notice bad">${icon('ban')}<span>Voided ${esc(fmtDate((inv.voided_at || '').slice(0, 10)))}${inv.void_reason ? `: ${esc(inv.void_reason)}` : ''}. The work order is open again for changes.</span></div>` : ''}
     <section class="panel"><div class="doc"><div class="doc-top">
-        <div><h3>Bill to</h3><p><b>${esc(c.name)}</b>${custAddr(c) ? `<br>${custAddr(c)}` : ''}${c.phone ? `<br>${esc(c.phone)}` : ''}${c.email ? `<br>${esc(c.email)}` : ''}</p></div>
-        <dl class="facts"><dt>Invoice date</dt><dd>${esc(fmtDate(inv.invoice_date))}</dd><dt>Terms</dt><dd>${esc(inv.terms || 'Due on receipt')}</dd>
+        <div><h3>${cs ? 'Sold to' : 'Bill to'}</h3><p><b>${esc(c.name)}</b>${custAddr(c) ? `<br>${custAddr(c)}` : ''}${c.phone ? `<br>${esc(c.phone)}` : ''}${c.email ? `<br>${esc(c.email)}` : ''}</p></div>
+        <dl class="facts"><dt>${cs ? 'Date' : 'Invoice date'}</dt><dd>${esc(fmtDate(inv.invoice_date))}</dd>${cs ? '' : `<dt>Terms</dt><dd>${esc(inv.terms || 'Due on receipt')}</dd>`}
           ${inv.po_number ? `<dt>PO number</dt><dd>${esc(inv.po_number)}</dd>` : ''}${inv.unit_label ? `<dt>Unit</dt><dd>${esc(inv.unit_label)}</dd>` : ''}${inv.tax_exempt ? '<dt>Sales tax</dt><dd>Exempt</dd>' : ''}</dl></div></div>
       <div class="scroll"><table class="stack"><thead><tr><th>Part number</th><th>Description</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Amount</th></tr></thead><tbody>
         ${partsL.length ? `<tr class="sec"><td colspan="5">Parts</td></tr>${partsL.map(lineRow).join('')}` : ''}
@@ -3087,11 +3140,12 @@ async function viewInvoice(id, token) {
         ${pays.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>How</th><th>Reference</th><th>Taken by</th><th class="num">Amount</th><th></th></tr></thead><tbody>
           ${pays.map(p => `<tr><td class="nowrap">${esc(fmtDate(p.paid_on))}</td><td>${esc(PAY[p.method] || p.method)}</td><td>${esc(p.reference || '')}</td><td>${esc(personName(p.received_by))}</td><td class="num">${money(p.amount)}</td><td class="num"><button class="quiet danger icon-only" data-rmp="${p.id}" aria-label="Remove payment">${icon('trash')}</button></td></tr>`).join('')}</tbody></table></div>`
         : `<p class="empty">${isVoid ? 'No payments.' : 'No payments yet.'}</p>`}</section>
-      <section class="panel"><div class="hd"><h2>Note on this invoice</h2><span class="saved" id="insv"></span></div><div class="bd">
-        <textarea id="inote" placeholder="Prints on the invoice above the shop note" ${isVoid ? 'disabled' : ''}>${esc(inv.notes || '')}</textarea></div></section></div>`;
+      <section class="panel"><div class="hd"><h2>Note on this ${cs ? 'receipt' : 'invoice'}</h2><span class="saved" id="insv"></span></div><div class="bd">
+        <textarea id="inote" placeholder="Prints on the ${cs ? 'receipt' : 'invoice'} above the shop note" ${isVoid ? 'disabled' : ''}>${esc(inv.notes || '')}</textarea></div></section></div>`;
   const again = () => route();
   for (const b of ['#ipay', '#ipay2']) { const el = $(b); if (el) el.onclick = () => paymentDialog(inv, again); }
-  $('#iprint').onclick = () => printInvoice(inv, lines, pays);
+  $('#iprint').onclick = () => (cs ? printReceipt : printInvoice)(inv, lines, pays);
+  if (state.payNow === inv.id) { state.payNow = null; if (canPay) paymentDialog(inv, again); }
   const iv = $('#ivoid');
   if (iv) iv.onclick = () => {
     openDialog(`Void invoice #${inv.id}`, `<form id="vf"><p>Voiding keeps the invoice on record but takes it off the books. Work order #${inv.work_order_id || ''} opens again so you can fix it and invoice again.</p>
@@ -3216,7 +3270,34 @@ function printInvoice(inv, lines, pays) {
         <tr class="big"><td>Total</td><td class="r">${money(inv.total)}</td></tr>
         <tr><td>Payments/Credits</td><td class="r">${Number(inv.paid) ? '-' + money(inv.paid) : money(0)}</td></tr>
         <tr class="big"><td>Balance Due</td><td class="r">${inv.status === 'void' ? money(0) : money(Math.max(0, bal))}</td></tr></table></div>
-    ${pays.length ? `<p style="margin:8px 0 0;font-size:8.5pt">Payments received: ${pays.map(p => `${esc(fmtDate(p.paid_on))} ${esc(PAY[p.method])}${p.method === 'check' && p.reference ? ` #${esc(p.reference)}` : ''} ${money(p.amount)}`).join('; ')}</p>` : ''}</div>`);
+    ${pays.length ? `<p style="margin:8px 0 0;font-size:8.5pt">Payments received: ${pays.map(p => `${esc(fmtDate(p.paid_on))} ${esc(PAY[p.method])}${p.method === 'check' && p.reference ? ` #${esc(p.reference)}` : ''} ${money(p.amount)}`).join('; ')}</p>` : ''}</div>`, `Invoice ${inv.id} ${c.name}`);
+}
+// A counter sale prints as a plain sales receipt: what was sold, the tax, how they paid. No terms, unit or work order.
+function printReceipt(inv, lines, pays) {
+  const c = inv.customers, s = state.settings;
+  const body = lines.map(l => `<tr><td>${esc(l.kind === 'labor' ? 'Labor' : l.part_number || 'Item')}</td><td>${esc(l.description)}${!l.taxable && !inv.tax_exempt && l.kind !== 'labor' ? ' (non-taxable)' : ''}</td><td class="r">${l.kind === 'labor' ? h2(l.qty) : qf(l.qty)}</td><td class="r">${Number(l.unit_price).toFixed(2)}</td><td class="r">${Number(l.line_total).toFixed(2)}</td></tr>`);
+  const filler = Math.max(0, 8 - body.length);
+  const subtotal = Number(inv.parts_total) + Number(inv.labor_total);
+  const paid = Number(inv.paid), bal = Number(inv.balance);
+  const how = pays.length ? [...new Set(pays.map(p => PAY[p.method] || p.method))].join(', ') : 'Charged to account';
+  const ref = pays.map(p => p.reference).filter(Boolean).join(', ');
+  const msg = [inv.notes, s.invoice_note].filter(Boolean).join('\n\n');
+  printDoc(`<style>${QB_CSS}</style><div class="qb">
+    <div class="top"><div class="co"><img src="brand/logo.png" alt=""><b>${esc(s.shop_name)}</b>${s.shop_address ? `<br>${esc(s.shop_address).replace(/\n/g, '<br>')}` : ''}${s.shop_phone ? `<br>${esc(s.shop_phone)}` : ''}</div>
+      <div class="ttl"><h1>Sales Receipt</h1><table><tr><th>Date</th><th>Sale No.</th></tr><tr><td class="c">${esc(fmtDate(inv.invoice_date))}</td><td class="c">${inv.id}</td></tr></table>${inv.status === 'void' ? '<span class="void">VOID</span>' : ''}</div></div>
+    <div class="boxes"><table><tr><th style="text-align:left">Sold To</th></tr><tr><td><b>${esc(c.name)}</b>${custAddr(c) ? `<br>${custAddr(c)}` : ''}${c.phone ? `<br>${esc(c.phone)}` : ''}</td></tr></table></div>
+    <table class="fields"><tr><th>Payment Method</th><th>Check / Ref No.</th><th>P.O. No.</th></tr>
+      <tr><td class="c">${esc(how)}</td><td class="c">${esc(ref)}</td><td class="c">${esc(inv.po_number || '')}</td></tr></table>
+    <table class="items"><colgroup><col style="width:1.35in"><col><col style="width:0.6in"><col style="width:0.85in"><col style="width:0.95in"></colgroup>
+      <thead><tr><th>Item</th><th>Description</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead>
+      <tbody>${body.join('')}${filler ? `<tr><td style="height:${(filler * 0.22).toFixed(2)}in"></td><td></td><td></td><td></td><td></td></tr>` : ''}<tr class="last"><td></td><td></td><td></td><td></td><td></td></tr></tbody></table>
+    <div class="foot"><div class="msg">${msg ? esc(msg) : ''}</div>
+      <table class="tot"><tr><td>Subtotal</td><td class="r">${money(subtotal)}</td></tr>
+        <tr><td>${inv.tax_exempt ? 'Sales Tax (exempt)' : `Sales Tax (${qf(inv.tax_rate)}%)`}</td><td class="r">${money(inv.tax)}</td></tr>
+        <tr class="big"><td>Total</td><td class="r">${money(inv.total)}</td></tr>
+        ${paid ? `<tr><td>Paid</td><td class="r">${money(paid)}</td></tr>` : ''}
+        ${bal > 0.004 && inv.status !== 'void' ? `<tr class="big"><td>Balance Due</td><td class="r">${money(bal)}</td></tr>` : ''}</table></div>
+    ${bal <= 0.004 && paid && inv.status !== 'void' ? '<p style="margin:10px 0 0;font:bold 11pt Arial,Helvetica,sans-serif">Paid in full. Thank you.</p>' : ''}</div>`, `Sales receipt ${inv.id} ${c.name}`);
 }
 function printStatement(c, open) {
   const list = [...open].sort((a, b) => (a.invoice_date < b.invoice_date ? -1 : 1));
@@ -3227,7 +3308,7 @@ function printStatement(c, open) {
     <table><thead><tr><th>Invoice</th><th>Date</th><th>Due</th><th>Past due</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Balance</th></tr></thead><tbody>
       ${list.map(i => `<tr><td>#${i.id}</td><td>${esc(fmtDate(i.invoice_date))}</td><td>${esc(fmtDate(i.due_date))}</td><td>${late(i)}</td><td class="r">${money(i.total)}</td><td class="r">${money(i.paid)}</td><td class="r">${money(i.balance)}</td></tr>`).join('')}</tbody></table>
     <div class="tot"><div class="big"><span>Amount due</span><span>${money(total)}</span></div></div>
-    ${state.settings.invoice_note ? `<div class="note">${esc(state.settings.invoice_note)}</div>` : ''}`);
+    ${state.settings.invoice_note ? `<div class="note">${esc(state.settings.invoice_note)}</div>` : ''}`, `Statement ${c.name}`);
 }
 
 /* ---------- Photos on work orders ---------- */
