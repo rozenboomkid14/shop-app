@@ -408,32 +408,64 @@ async function vendorIdFor(name) {
 const vendorList = () => `<datalist id="vendors">${state.vendors.map(v => `<option value="${esc(v.name)}"></option>`).join('')}</datalist>`;
 
 /* ---------- pricing calculator (cost / markup / retail / margin) ---------- */
+// The markup chart: tiers of { up_to, markup }, the last with up_to null for everything above.
+const matrix = () => (Array.isArray(state.settings?.price_matrix) ? state.settings.price_matrix : []);
+const sortTiers = tiers => [...tiers].sort((a, b) => ((a.up_to === null) - (b.up_to === null)) || (Number(a.up_to) - Number(b.up_to)));
+function chartTier(cost) {
+  if (!(cost > 0)) return null;
+  return sortTiers(matrix()).find(t => t.up_to === null || cost <= Number(t.up_to)) || null;
+}
+const chartPrice = cost => { const t = chartTier(cost); return t ? r2(cost * (1 + Number(t.markup) / 100)) : null; };
+function tierText(cost) {
+  const tiers = sortTiers(matrix()), t = chartTier(cost);
+  if (!t) return 'Enter the cost and the chart sets the price.';
+  const i = tiers.indexOf(t), lo = i > 0 ? Number(tiers[i - 1].up_to) : 0;
+  return t.up_to === null ? `Parts costing over ${money(lo)} get ${qf(t.markup)}% markup.` : `Parts costing ${lo ? `${money(lo + 0.01)} to ` : 'up to '}${money(t.up_to)} get ${qf(t.markup)}% markup.`;
+}
 function bindPricing(root) {
   const f = n => $(`[name=${n}]`, root);
-  const cost = f('cost'), mk = f('markup'), rt = f('retail'), mg = f('margin');
+  const cost = f('cost'), mk = f('markup'), rt = f('retail'), mg = f('margin'), auto = f('auto_price'), hint = $('.tierhint', root);
   if (!cost || !rt) return;
   const fill = from => {
+    if (auto?.checked) {
+      const c = num(cost.value), t = chartTier(c);
+      if (t) { mk.value = qf(t.markup); rt.value = chartPrice(c).toFixed(2); }
+      if (hint) hint.textContent = tierText(c);
+      from = 'retail';
+    }
     const c = num(cost.value), m = num(mk.value), g = num(mg.value);
     if (from === 'cost' || from === 'markup') { if (c !== null && m !== null) rt.value = r2(c * (1 + m / 100)).toFixed(2); }
     else if (from === 'margin') { if (c !== null && g !== null && g < 100) rt.value = r2(c / (1 - g / 100)).toFixed(2); }
     const c2 = num(cost.value), r3 = num(rt.value);
     if (c2 !== null && r3 !== null) {
-      if (from !== 'markup') mk.value = c2 > 0 ? ((r3 - c2) / c2 * 100).toFixed(1) : '';
+      if (from !== 'markup' && !auto?.checked) mk.value = c2 > 0 ? ((r3 - c2) / c2 * 100).toFixed(1) : '';
       if (from !== 'margin') mg.value = r3 > 0 ? ((r3 - c2) / r3 * 100).toFixed(1) : '';
     }
+  };
+  const lock = () => {
+    const on = !!auto?.checked;
+    for (const el of [mk, rt, mg]) el.readOnly = on;
+    if (hint) hint.hidden = !on;
+    fill(on ? 'cost' : 'retail');
   };
   cost.oninput = () => fill('cost');
   mk.oninput = () => fill('markup');
   mg.oninput = () => fill('margin');
   rt.oninput = () => fill('retail');
-  fill('retail');
+  if (auto) auto.onchange = lock;
+  lock();
 }
-const pricingFields = (cost, retail, markup) => `<div class="grid2">
+const pricingFields = (cost, retail, markup, auto = null) => {
+  const chart = matrix().length > 0, on = chart && (auto === null ? true : !!auto);
+  return `${chart ? `<label class="check" style="margin-bottom:10px"><input type="checkbox" name="auto_price" ${on ? 'checked' : ''}>Price from the markup chart</label>` : ''}
+  <div class="grid2">
   <div class="field"><label for="pc">Cost</label><input id="pc" name="cost" inputmode="decimal" value="${cost ?? ''}" placeholder="0.00"></div>
   <div class="field"><label for="pm">Markup %</label><input id="pm" name="markup" inputmode="decimal" value="${markup ?? ''}"></div>
   <div class="field"><label for="pr2">Retail</label><input id="pr2" name="retail" inputmode="decimal" value="${retail ?? ''}" placeholder="0.00"></div>
   <div class="field"><label for="pg">Margin %</label><input id="pg" name="margin" inputmode="decimal"></div></div>
-  <p class="muted small" style="margin:0">Change any one and the others follow. Markup is figured on cost, margin on the selling price.</p>`;
+  ${chart ? '<p class="small tierhint" style="margin:0 0 6px"></p>' : ''}
+  <p class="muted small" style="margin:0">${chart ? 'With the chart on, the price follows the cost, including when you receive parts at a new cost. Turn it off to set a price by hand.' : 'Change any one and the others follow. Markup is figured on cost, margin on the selling price.'}</p>`;
+};
 
 /* ---------- time clock ---------- */
 async function loadClock() {
@@ -584,8 +616,8 @@ function renderShell() {
 
 /* ---------- router ---------- */
 let routeToken = 0;
-const navGroup = n => ({ item: 'inventory', 'new-item': 'inventory', wo: 'workorders', 'new-wo': 'workorders', 'new-est': 'workorders', customer: 'customers', invoice: 'invoices', po: 'orders' }[n] || n);
-const STAFF_ONLY = ['import', 'new-item', 'invoices', 'invoice', 'bills', 'orders', 'po', 'reports'];
+const navGroup = n => ({ item: 'inventory', 'new-item': 'inventory', wo: 'workorders', 'new-wo': 'workorders', 'new-est': 'workorders', jobs: 'workorders', job: 'workorders', customer: 'customers', invoice: 'invoices', po: 'orders' }[n] || n);
+const STAFF_ONLY = ['import', 'new-item', 'invoices', 'invoice', 'bills', 'orders', 'po', 'reports', 'jobs', 'job'];
 const live = t => t === routeToken;
 function dropChannel() { if (state.channel) { sb.removeChannel(state.channel); state.channel = null; } }
 async function route() {
@@ -1158,17 +1190,18 @@ const ITEM_PANES = {
   },
   async pricing(pane, item, reload) {
     const cost = item.item_costs?.cost ?? null;
-    pane.innerHTML = `<form class="panel" id="ipf"><div class="bd">${pricingFields(cost !== null ? Number(cost).toFixed(2) : '', Number(item.retail).toFixed(2), '')}</div>
+    pane.innerHTML = `<form class="panel" id="ipf"><div class="bd">${pricingFields(cost !== null ? Number(cost).toFixed(2) : '', Number(item.retail).toFixed(2), '', item.auto_price)}</div>
       <div class="ft"><button class="primary">Save pricing</button></div></form>`;
     bindPricing($('#ipf'));
     $('#ipf').onsubmit = async e => {
       e.preventDefault();
-      const v = fd(e.target);
-      const c = num(v.cost), r = num(v.retail);
+      const f = e.target, v = fd(f);
+      const c = num(v.cost), r = num(v.retail), auto = !!f.auto_price?.checked;
+      if (auto && !(c > 0)) { toast('Enter the cost so the chart can set the price', 'err'); return; }
       if (r === null || r < 0) { toast('Enter a retail price', 'err'); return; }
       await busy(e.submitter, async () => {
-        await q(sb.from('items').update({ retail: r2(r) }).eq('id', item.id));
         if (c !== null) await q(sb.from('item_costs').upsert({ item_id: item.id, cost: c }));
+        await q(sb.from('items').update({ retail: r2(r), auto_price: auto }).eq('id', item.id));
         ok('Pricing saved');
         reload();
       });
@@ -1242,12 +1275,13 @@ async function viewNewItem(_, token) {
   $('#nf').onsubmit = async e => {
     e.preventDefault();
     const f = e.target, v = fd(f), go = e.submitter?.value || 'open';
-    const cost = num(v.cost), retail = num(v.retail) ?? 0, qty = num(v.qty);
-    if (num(v.markup) !== null) store.set('defaultMarkup', num(v.markup));
+    const cost = num(v.cost), retail = num(v.retail) ?? 0, qty = num(v.qty), auto = !!f.auto_price?.checked;
+    if (auto && !(cost > 0)) { toast('Enter the cost so the markup chart can set the price, or turn the chart off for this part', 'err'); return; }
+    if (!auto && num(v.markup) !== null) store.set('defaultMarkup', num(v.markup));
     await busy(e.submitter, async () => {
       const item = await q(sb.from('items').insert({
         part_number: v.part_number, description: v.description || '', category: blank(v.category), bin: blank(v.bin),
-        vendor_id: await vendorIdFor(v.vendor), retail: r2(retail), taxable: f.taxable.checked, reorder_point: num(v.reorder_point) ?? 0, max_qty: num(v.max_qty) ?? 0,
+        vendor_id: await vendorIdFor(v.vendor), retail: r2(retail), taxable: f.taxable.checked, reorder_point: num(v.reorder_point) ?? 0, max_qty: num(v.max_qty) ?? 0, auto_price: auto,
       }).select('*').single());
       if (cost !== null) await q(sb.from('item_costs').upsert({ item_id: item.id, cost }));
       if (blank(v.barcode)) {
@@ -1259,7 +1293,7 @@ async function viewNewItem(_, token) {
         item.qty_on_hand = qty;
       }
       ok(`${item.part_number} added`);
-      if (go === 'another') { f.reset(); $('#pm').value = store.get('defaultMarkup', 40); $('#n1').focus(); return; }
+      if (go === 'another') { f.reset(); $('#pm').value = store.get('defaultMarkup', 40); bindPricing(f); $('#n1').focus(); return; }
       location.hash = 'item-' + item.id;
       if (go === 'label') setTimeout(() => labelDialog(item).catch(fail), 400);
     });
@@ -1271,7 +1305,7 @@ async function viewWorkOrders(_, token) {
   const f = { tab: 'active', status: '', q: '', mine: false, ...store.get('woFilter', {}) };
   if (!['active', 'estimates', 'complete', 'invoiced', 'all'].includes(f.tab)) f.tab = 'active';
   if (!live(token)) return;
-  main.innerHTML = `${ph('Work orders', '', `<a class="btn" href="#new-est">${icon('estimate')}New estimate</a>${isStaff() ? `<button id="wcounter">${icon('cart')}Counter sale</button>` : ''}<a class="btn primary" href="#new-wo">${icon('plus')}New work order</a>`)}
+  main.innerHTML = `${ph('Work orders', '', `${isStaff() ? `<a class="btn" href="#jobs">Saved jobs</a>` : ''}<a class="btn" href="#new-est">${icon('estimate')}New estimate</a>${isStaff() ? `<button id="wcounter">${icon('cart')}Counter sale</button>` : ''}<a class="btn primary" href="#new-wo">${icon('plus')}New work order</a>`)}
     <div class="tabs" id="wtabs">${[['active', 'Active'], ['estimates', 'Estimates'], ['complete', 'Complete'], ['invoiced', 'Invoiced'], ['all', 'All']].map(([k, v]) => `<button data-t="${k}" class="${k === f.tab ? 'on' : ''}">${v}</button>`).join('')}</div>
     <section class="panel"><div class="hd"><input id="wq" data-search placeholder="Work order number or customer" value="${esc(f.q)}" autocomplete="off" style="flex:1 1 240px" aria-label="Search work orders">
       <select id="wst" style="width:auto" aria-label="Status"><option value="">Any active status</option>${OPEN.map(s => `<option value="${s}" ${s === f.status ? 'selected' : ''}>${STATUS[s]}</option>`).join('')}</select>
@@ -1311,6 +1345,7 @@ async function viewNewWO(customerId, token, kind = 'job') {
   const est = kind === 'estimate';
   let customer = null;
   if (customerId) customer = await q(sb.from('customers').select('id, name').eq('id', customerId).maybeSingle());
+  const jobs = isStaff() ? await q(sb.from('job_templates').select('id, name').eq('active', true).order('name')) : [];
   if (!live(token)) return;
   const pre = state.newWo || {};
   state.newWo = null;
@@ -1319,6 +1354,7 @@ async function viewNewWO(customerId, token, kind = 'job') {
     <section class="panel"><div class="hd"><h2>Customer and unit</h2></div><div class="bd">
       <div class="field"><label>Customer</label><div class="row"><b id="cname">${customer ? esc(customer.name) : 'None chosen'}</b><button type="button" id="cpick">${customer ? 'Change' : 'Choose customer'}</button></div></div>
       <div class="field"><label for="wunit">Unit</label><div class="row" style="flex-wrap:nowrap"><select id="wunit" name="unit_id"><option value="">No unit</option></select><button type="button" id="uadd">${icon('plus')}New unit</button></div></div>
+      ${jobs.length ? `<div class="field"><label for="wj">Start from a saved job</label><select id="wj" name="job"><option value="">None</option>${jobs.map(j => `<option value="${j.id}">${esc(j.name)}</option>`).join('')}</select></div>` : ''}
       <div class="field"><label for="wc">Complaint</label><textarea id="wc" name="complaint" placeholder="What the customer says is wrong or wants done"></textarea></div>
       <div class="grid3"><div class="field"><label for="wp">PO number</label><input id="wp" name="po_number"></div>
         <div class="field"><label for="wm">Mileage</label><input id="wm" name="mileage" inputmode="numeric"></div>
@@ -1360,6 +1396,10 @@ async function viewNewWO(customerId, token, kind = 'job') {
         scheduled_date: blank(v.scheduled_date), po_number: blank(v.po_number), mileage: num(v.mileage), engine_hours: num(v.engine_hours),
         est_hours: num(v.est_hours), sched_days: Math.max(1, Math.min(14, num(v.sched_days) || 1)), kind,
       }).select('id').single());
+      if (num(v.job)) {
+        try { await q(sb.rpc('apply_job_template', { p_template_id: num(v.job), p_work_order_id: wo.id })); }
+        catch (err) { fail(err); }
+      }
       ok(`${est ? 'Estimate' : 'Work order'} #${wo.id} created`);
       location.hash = 'wo-' + wo.id;
     });
@@ -1388,7 +1428,7 @@ async function viewWO(id, token) {
   main.innerHTML = `${ph(`${word} #${wo.id}`, `Opened ${fmtDate((wo.created_at || '').slice(0, 10))}`, `
       ${isEst ? '' : `<select id="wst" style="width:auto" ${dis} aria-label="Status">${statusOpts.map(([k, v]) => `<option value="${k}" ${k === wo.status ? 'selected' : ''}>${v}</option>`).join('')}</select>`}
       ${staff && !isEst ? (inv ? `<a class="btn" href="#invoice-${inv.id}">${icon('invoices')}Invoice #${inv.id}</a>` : `<button class="primary" id="winv">${icon('invoices')}Create invoice</button>`) : ''}
-      <button id="wprint">${icon('print')}Print</button>${staff && !inv ? `<button class="quiet danger" id="wdel">${icon('trash')}Delete</button>` : ''}`)}
+      <button id="wprint">${icon('print')}Print</button>${staff && (parts.length || labor.length) ? `<button id="wsavejob">Save as saved job</button>` : ''}${staff && !inv ? `<button class="quiet danger" id="wdel">${icon('trash')}Delete</button>` : ''}`)}
     ${wo.kind === 'estimate' ? `<div class="notice info">${icon('estimate')}<span>This is an estimate. Parts on it stay in stock until the customer approves.</span><span class="acts"><button class="mini" id="edecl">Customer declined</button><button class="primary mini" id="eappr">${icon('check')}Approved, make it a work order</button></span></div>` : ''}
     ${wo.kind === 'declined' ? `<div class="notice">${icon('ban')}<span>The customer declined this estimate.</span><span class="acts"><button class="mini" id="ereopen">${icon('undo')}Reopen estimate</button></span></div>` : ''}
     ${inv ? `<div class="notice info">${icon('invoices')}<span>Billed on invoice #${inv.id}. ${Number(inv.balance) > 0 ? `${money(inv.balance)} still owed.` : 'Paid in full.'} To change parts or labor, void the invoice first.</span><span class="acts"><a class="btn mini" href="#invoice-${inv.id}">Open invoice</a></span></div>`
@@ -1405,7 +1445,7 @@ async function viewWO(id, token) {
         <div class="field"><label for="e2">Day</label><input id="e2" type="date" name="scheduled_date" value="${esc(wo.scheduled_date || '')}" ${dis}></div>
         <div class="field"><label for="e6">Estimated hours</label><input id="e6" name="est_hours" inputmode="decimal" value="${wo.est_hours ?? ''}" ${dis}></div>
         <div class="field"><label for="e7">Days it takes</label><input id="e7" name="sched_days" type="number" min="1" max="14" inputmode="numeric" value="${wo.sched_days || 1}" ${dis}></div></div></div></section></div>
-    <section class="panel"><div class="hd"><h2>Parts</h2>${locked ? '' : `<button class="quiet" id="wpsearch">${icon('search')}Search parts</button><button class="quiet" id="wpns">${icon('plus')}Non-stock part</button>`}</div>
+    <section class="panel"><div class="hd"><h2>Parts</h2>${locked ? '' : `<button class="quiet" id="wpsearch">${icon('search')}Search parts</button><button class="quiet" id="wpns">${icon('plus')}Non-stock part</button>${staff ? `<button class="quiet" id="wpjob">${icon('estimate')}Saved job</button>` : ''}`}</div>
       ${locked ? '' : `<div class="bd" style="padding-bottom:14px"><form id="wpf" class="scanbox"><input id="wpc" placeholder="Scan or type a barcode or part number" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" aria-label="Barcode or part number"><button class="primary">Add</button><button type="button" id="wpcam">${icon('camera')}Camera</button></form></div>`}
       <div id="wparts"></div></section>
     ${staff && !isEst ? '<section class="panel" id="wso" hidden></section>' : ''}
@@ -1449,6 +1489,7 @@ async function viewWO(id, token) {
     });
   });
   $('#wprint').onclick = () => printWO(wo, parts, labor);
+  const wsj = $('#wsavejob'); if (wsj) wsj.onclick = () => newJobDialog(id);
   photosPanel($('#wphotos'), id, true).catch(fail);
   const wdel = $('#wdel');
   if (wdel) wdel.onclick = guard(async () => {
@@ -1592,6 +1633,12 @@ async function viewWO(id, token) {
     $('#wpcam').onclick = async () => addCode(await cameraScan()).catch(fail);
     $('#wpsearch').onclick = guard(async () => { const it = await pickItem('Add a part'); if (it) await addItem(it); });
     $('#wpns').onclick = () => nonStockDialog(id, refreshParts);
+    const wj = $('#wpjob');
+    if (wj) wj.onclick = guard(() => applyJobDialog(id, async () => {
+      const w2 = await q(sb.from('work_orders').select('complaint, correction').eq('id', id).single());
+      for (const k of ['complaint', 'correction']) { if (w2[k] && !wo[k]) { wo[k] = w2[k]; const ta = $(`[data-sv] [name=${k}]`); if (ta) ta.value = w2[k]; } }
+      await refreshParts(); await refreshLabor();
+    }));
     state.scanHandler = code => addCode(code).catch(fail);
   }
   renderParts();
@@ -1633,6 +1680,172 @@ function printWO(wo, parts, labor = []) {
     ${tx.rate > 0 ? `<p style="text-align:right;margin:14px 0 0">Tax ${wo.customers.tax_exempt ? '(exempt)' : `${qf(tx.rate)}%`} ${money(tx.tax)}</p>` : ''}
     <p style="text-align:right;font-size:14pt;margin-top:6px"><b>${tx.rate > 0 ? 'Total' : 'Total before tax'} ${money(total + ltotal + tx.tax)}</b></p>`;
   setTimeout(() => window.print(), 300);
+}
+
+/* ---------- Saved jobs (parts and labor added in one tap) ---------- */
+const JOB_SEL = 'id, name, complaint, correction, updated_at, job_template_parts(id, item_id, part_number, description, qty, unit_price, sort, items(part_number, description, retail, active)), job_template_labor(id, description, hours, rate, taxable, sort)';
+function jobPrice(t) {
+  const shopRate = Number(state.settings.labor_rate) || 0;
+  const p = (t.job_template_parts || []).reduce((a, x) => a + r2(Number(x.qty) * Number(x.item_id ? x.items?.retail ?? 0 : x.unit_price ?? 0)), 0);
+  const l = (t.job_template_labor || []).reduce((a, x) => a + r2(Number(x.hours) * Number(x.rate ?? shopRate)), 0);
+  return { parts: p, labor: l, hours: (t.job_template_labor || []).reduce((a, x) => a + Number(x.hours), 0), total: p + l };
+}
+const jobSummary = t => {
+  const n = (t.job_template_parts || []).length, j = jobPrice(t);
+  return [n ? `${n} part${n === 1 ? '' : 's'}` : '', j.hours ? `${h2(j.hours)} h labor` : ''].filter(Boolean).join(', ') || 'Nothing on it yet';
+};
+async function viewJobs(_, token) {
+  const rows = await q(sb.from('job_templates').select(JOB_SEL).eq('active', true).order('name'));
+  if (!live(token)) return;
+  main.innerHTML = `${ph('Saved jobs', 'Jobs you do over and over. Add one to a work order or estimate and its parts and labor go on in one tap.', `<a class="btn" href="#workorders">${icon('workorders')}Work orders</a><button class="primary" id="jnew">${icon('plus')}New saved job</button>`)}
+    <section class="panel"><div class="hd"><input id="jq" data-search placeholder="Search saved jobs" autocomplete="off" style="flex:1 1 240px" aria-label="Search saved jobs"></div><div id="jlist"></div></section>`;
+  const draw = () => {
+    const ws = words($('#jq').value);
+    const list = rows.filter(t => ws.every(w => t.name.toLowerCase().includes(w.toLowerCase())));
+    $('#jlist').innerHTML = list.length ? `<table class="stack"><thead><tr><th>Saved job</th><th>On it</th><th class="num">Price today</th></tr></thead><tbody>
+      ${list.map(t => `<tr class="click" data-id="${t.id}"><td><b>${esc(t.name)}</b></td><td>${esc(jobSummary(t))}</td><td class="num">${money(jobPrice(t).total)}</td></tr>`).join('')}</tbody></table>`
+      : `<div class="empty">${icon('estimate')}<b>${rows.length ? 'No saved jobs match' : 'No saved jobs yet'}</b>${rows.length ? '' : 'Make one here, or open a finished work order and choose Save as saved job.'}</div>`;
+    $$('#jlist tr[data-id]').forEach(tr => { tr.onclick = () => { location.hash = 'job-' + tr.dataset.id; }; });
+  };
+  $('#jq').oninput = draw;
+  $('#jnew').onclick = () => newJobDialog();
+  draw();
+}
+function newJobDialog(woId = null) {
+  openDialog(woId ? 'Save as saved job' : 'New saved job', `<form id="njf">${woId ? `<p class="muted" style="margin-top:0">Saves the parts, labor, complaint and correction from work order #${woId}.</p>` : ''}
+    <div class="field"><label for="nj1">Name</label><input id="nj1" name="name" required placeholder="Whelen strobe kit install" autocomplete="off"></div>
+    <button class="primary">${woId ? 'Save job' : 'Make saved job'}</button></form>`);
+  $('#njf', dlg).onsubmit = async e => {
+    e.preventDefault();
+    const name = fd(e.target).name.trim();
+    if (!name) return;
+    await busy(e.submitter, async () => {
+      let id;
+      if (woId) id = await q(sb.rpc('save_job_template', { p_work_order_id: woId, p_name: name }));
+      else id = (await q(sb.from('job_templates').insert({ name }).select('id').single())).id;
+      closeDialog();
+      ok(`Saved job “${name}” ${woId ? 'saved' : 'made'}`);
+      if (!woId) location.hash = 'job-' + id;
+    });
+  };
+}
+async function viewJob(id, token) {
+  const t = await q(sb.from('job_templates').select(JOB_SEL).eq('id', id).maybeSingle());
+  if (!live(token)) return;
+  if (!t) { main.innerHTML = '<div class="panel"><div class="empty"><b>That saved job wasn’t found</b><a href="#jobs">Back to saved jobs</a></div></div>'; return; }
+  const shopRate = Number(state.settings.labor_rate) || 0;
+  const parts = (t.job_template_parts || []).sort((a, b) => a.sort - b.sort || a.id - b.id);
+  const labor = (t.job_template_labor || []).sort((a, b) => a.sort - b.sort || a.id - b.id);
+  const reload = () => { if (location.hash === '#job-' + id) route(); };
+  const j = jobPrice(t);
+  main.innerHTML = `${ph(esc(t.name), 'Saved job', `<a class="btn" href="#jobs">All saved jobs</a><button class="quiet danger" id="jdel">${icon('trash')}Delete</button>`)}
+    <div class="sheet">
+    <section class="panel"><div class="hd"><h2>Name and notes</h2><span class="saved" id="jsv"></span></div><div class="bd" id="jform">
+      <div class="field"><label for="j1">Name</label><input id="j1" name="name" value="${esc(t.name)}" required></div>
+      <div class="grid2"><div class="field"><label for="j2">Complaint</label><textarea id="j2" name="complaint" placeholder="Goes on the work order when its complaint is blank">${esc(t.complaint || '')}</textarea></div>
+      <div class="field"><label for="j3">Correction</label><textarea id="j3" name="correction" placeholder="Goes on the work order when its correction is blank">${esc(t.correction || '')}</textarea></div></div></div></section>
+    <section class="panel"><div class="hd"><h2>Parts</h2><button class="quiet" id="jpadd">${icon('search')}Add a part</button><button class="quiet" id="jpns">${icon('plus')}Non-stock part</button></div>
+      ${parts.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Part number</th><th>Description</th><th>Qty</th><th class="num">Price each</th><th></th></tr></thead><tbody>
+        ${parts.map((p, i) => `<tr><td><b>${esc(p.item_id ? p.items?.part_number : p.part_number || '')}</b>${p.item_id ? (p.items?.active === false ? ' <span class="tag">Inactive</span>' : '') : ' <span class="tag">Non-stock</span>'}</td><td>${esc(p.item_id ? p.items?.description : p.description)}</td>
+          <td><input data-jq="${i}" value="${qf(p.qty)}" inputmode="decimal" style="width:80px" aria-label="Quantity"></td>
+          <td class="num">${p.item_id ? `${money(p.items?.retail)} <span class="muted small">today</span>` : `<input data-jp="${i}" value="${Number(p.unit_price ?? 0).toFixed(2)}" inputmode="decimal" style="width:104px;text-align:right" aria-label="Price">`}</td>
+          <td class="num"><button class="quiet danger icon-only" data-jpx="${i}" aria-label="Remove">${icon('trash')}</button></td></tr>`).join('')}</tbody></table></div>
+        <div class="ft">Stocked parts go on at their price on the day you use the job.</div>` : '<p class="empty">No parts yet.</p>'}</section>
+    <section class="panel"><div class="hd"><h2>Labor</h2><button class="quiet" id="jladd">${icon('plus')}Add labor</button></div>
+      ${labor.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Labor</th><th class="num">Hours</th><th class="num">Rate</th><th class="num">Total</th><th></th></tr></thead><tbody>
+        ${labor.map((l, i) => `<tr><td>${esc(l.description)}</td><td class="num">${h2(l.hours)}</td><td class="num">${l.rate === null ? `${money(shopRate)} <span class="muted small">shop rate</span>` : money(l.rate)}</td><td class="num">${money(Number(l.hours) * Number(l.rate ?? shopRate))}</td>
+          <td class="num"><button class="quiet" data-jle="${i}">Edit</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No labor yet.</p>'}</section>
+    <section class="panel"><div class="sumbox"><div><span>Parts</span><span>${money(j.parts)}</span></div><div><span>Labor</span><span>${money(j.labor)}</span></div><div class="t"><span>Price today, before tax</span><span>${money(j.total)}</span></div></div></section></div>`;
+  const sv = $('#jsv');
+  $$('#jform [name]').forEach(el => {
+    el.onchange = guard(async () => {
+      const v = el.name === 'name' ? el.value.trim() : blank(el.value);
+      if (el.name === 'name' && !v) { toast('A saved job needs a name', 'err'); el.value = t.name; return; }
+      await q(sb.from('job_templates').update({ [el.name]: v }).eq('id', id));
+      t[el.name] = v;
+      if (el.name === 'name') $('.ph h1').textContent = v;
+      sv.textContent = 'Saved'; clearTimeout(sv._t); sv._t = setTimeout(() => { sv.textContent = ''; }, 1800);
+    });
+  });
+  const nextSort = () => parts.length ? Math.max(...parts.map(p => p.sort)) + 1 : 0;
+  $('#jpadd').onclick = guard(async () => {
+    const it = await pickItem('Add a part to this job');
+    if (!it) return;
+    const ex = parts.find(p => p.item_id === it.id);
+    if (ex) await q(sb.from('job_template_parts').update({ qty: Number(ex.qty) + 1 }).eq('id', ex.id));
+    else await q(sb.from('job_template_parts').insert({ template_id: id, item_id: it.id, part_number: it.part_number, description: it.description || '', qty: 1, sort: nextSort() }));
+    reload();
+  });
+  $('#jpns').onclick = () => {
+    openDialog('Non-stock part', `<form id="jnsf"><div class="grid2"><div class="field"><label for="js1">Part number</label><input id="js1" name="part_number"></div><div class="field"><label for="js2">Description</label><input id="js2" name="description" required></div>
+      <div class="field"><label for="js3">Quantity</label><input id="js3" name="qty" inputmode="decimal" value="1" required></div><div class="field"><label for="js4">Price each</label><input id="js4" name="price" inputmode="decimal" required></div></div>
+      <button class="primary">Add to saved job</button></form>`);
+    $('#jnsf', dlg).onsubmit = async e => {
+      e.preventDefault();
+      const v = fd(e.target), qn = num(v.qty), pr = num(v.price);
+      if (!(qn > 0) || pr === null || pr < 0) { toast('Enter a quantity and a price', 'err'); return; }
+      await busy(e.submitter, async () => {
+        await q(sb.from('job_template_parts').insert({ template_id: id, part_number: blank(v.part_number), description: v.description, qty: qn, unit_price: r2(pr), sort: nextSort() }));
+        closeDialog(); reload();
+      });
+    };
+  };
+  $$('[data-jq]').forEach(el => { el.onchange = guard(async () => { const n = num(el.value); if (!(n > 0)) { toast('Quantity has to be more than zero', 'err'); return; } await q(sb.from('job_template_parts').update({ qty: n }).eq('id', parts[+el.dataset.jq].id)); reload(); }); });
+  $$('[data-jp]').forEach(el => { el.onchange = guard(async () => { const n = num(el.value); if (n === null || n < 0) return; await q(sb.from('job_template_parts').update({ unit_price: r2(n) }).eq('id', parts[+el.dataset.jp].id)); reload(); }); });
+  $$('[data-jpx]').forEach(b => { b.onclick = guard(async () => { await q(sb.from('job_template_parts').delete().eq('id', parts[+b.dataset.jpx].id)); reload(); }); });
+  const laborDlg = l => {
+    const isNew = !l;
+    openDialog(isNew ? 'Add labor' : 'Edit labor', `<form id="jlf"><div class="field"><label for="jl1">Description</label><textarea id="jl1" name="description" required>${esc(l?.description || t.name)}</textarea></div>
+      <div class="grid2"><div class="field"><label for="jl2">Hours</label><input id="jl2" name="hours" inputmode="decimal" value="${l ? h2(l.hours) : ''}" required></div>
+      <div class="field"><label for="jl3">Rate</label><input id="jl3" name="rate" inputmode="decimal" value="${l?.rate == null ? '' : Number(l.rate).toFixed(2)}" placeholder="Shop rate, ${money(shopRate)}"></div></div>
+      <div class="row" style="margin-top:12px"><button class="primary">${isNew ? 'Add labor' : 'Save'}</button>${isNew ? '' : '<button type="button" class="quiet danger" id="jldel">Remove</button>'}</div></form>`);
+    $('#jlf', dlg).onsubmit = async e => {
+      e.preventDefault();
+      const v = fd(e.target), hh = num(v.hours), rr = num(v.rate);
+      if (!(hh > 0)) { toast('Enter the hours', 'err'); return; }
+      if (rr !== null && rr < 0) { toast('Enter a rate, or leave it blank for the shop rate', 'err'); return; }
+      const row = { description: v.description.trim(), hours: r2(hh), rate: rr === null ? null : r2(rr) };
+      await busy(e.submitter, async () => {
+        if (isNew) await q(sb.from('job_template_labor').insert({ ...row, template_id: id, sort: labor.length ? Math.max(...labor.map(x => x.sort)) + 1 : 0 }));
+        else await q(sb.from('job_template_labor').update(row).eq('id', l.id));
+        closeDialog(); reload();
+      });
+    };
+    const d = $('#jldel', dlg); if (d) d.onclick = guard(async () => { await q(sb.from('job_template_labor').delete().eq('id', l.id)); closeDialog(); reload(); });
+  };
+  $('#jladd').onclick = () => laborDlg(null);
+  $$('[data-jle]').forEach(b => { b.onclick = () => laborDlg(labor[+b.dataset.jle]); });
+  $('#jdel').onclick = guard(async () => {
+    if (!await confirmBox('Delete saved job', `Delete “${t.name}”? Work orders it was used on keep their parts and labor.`, 'Delete', true)) return;
+    await q(sb.from('job_templates').delete().eq('id', id));
+    ok('Saved job deleted');
+    location.hash = 'jobs';
+  });
+}
+async function applyJobDialog(woId, after) {
+  const rows = await q(sb.from('job_templates').select(JOB_SEL).eq('active', true).order('name'));
+  openDialog('Add a saved job', rows.length ? `<input id="ajq" placeholder="Search saved jobs" autocomplete="off" aria-label="Search saved jobs"><div id="ajl" style="margin-top:8px"></div>`
+    : `<p class="empty" style="padding:8px 0">No saved jobs yet.</p><p class="small">Open a work order you’ve finished and choose Save as saved job, or make one on the <a href="#jobs">Saved jobs</a> page.</p>`, { wide: true });
+  if (!rows.length) return;
+  const draw = () => {
+    const ws = words($('#ajq', dlg).value);
+    const list = rows.filter(t => ws.every(w => t.name.toLowerCase().includes(w.toLowerCase())));
+    $('#ajl', dlg).innerHTML = list.length ? `<table class="kvt"><tbody>${list.map(t => `<tr class="click" data-t="${t.id}"><td><b>${esc(t.name)}</b><br><span class="muted small">${esc(jobSummary(t))}</span></td><td class="num">${money(jobPrice(t).total)}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">No saved jobs match.</p>';
+    $$('#ajl tr[data-t]', dlg).forEach(tr => {
+      tr.onclick = guard(async () => {
+        if (tr.dataset.busy) return;
+        tr.dataset.busy = '1';
+        const t = rows.find(x => x.id === Number(tr.dataset.t));
+        const res = await q(sb.rpc('apply_job_template', { p_template_id: t.id, p_work_order_id: woId }));
+        closeDialog();
+        ok(`Added ${t.name}: ${res.parts} part line${res.parts === 1 ? '' : 's'}, ${res.labor} labor line${res.labor === 1 ? '' : 's'}`);
+        await after();
+      });
+    });
+  };
+  $('#ajq', dlg).oninput = draw;
+  if (finePointer()) $('#ajq', dlg).focus();
+  draw();
 }
 
 /* ---------- Customers ---------- */
@@ -1876,9 +2089,142 @@ async function viewImport(_, token) {
         <input type="file" id="fitems" accept=".csv,text/csv" aria-label="Item list file"></div></section>
       <section class="panel"><div class="hd"><h2>Customers</h2></div><div class="bd"><ol class="steps"><li>Open the Customer Center.</li><li>Choose Excel, then Export Customer List.</li><li>Pick “Create a comma separated values (.csv) file” and save it.</li><li>Choose that file here.</li></ol>
         <input type="file" id="fcust" accept=".csv,text/csv" aria-label="Customer list file"></div></section></div>
+    <h2 class="sech">What’s still owed, on the day you switch</h2>
+    <p class="small" style="margin:-4px 0 12px;max-width:70ch">Do these last, after the final payment and bill are entered in QuickBooks. Each unpaid invoice comes over as one line with its open balance and keeps its QuickBooks number. Running one again skips anything already brought over.</p>
+    <div class="cols2">
+      <section class="panel"><div class="hd"><h2>Unpaid customer invoices</h2></div><div class="bd"><ol class="steps"><li>Open Reports, then Customers &amp; Receivables, then A/R Aging Detail.</li><li>Set the date to today.</li><li>Choose Excel, then Create New Worksheet, and pick “Create a comma separated values (.csv) file”.</li><li>Choose that file here.</li></ol>
+        <input type="file" id="fopeninv" accept=".csv,text/csv" aria-label="A/R aging detail file"></div></section>
+      <section class="panel"><div class="hd"><h2>Unpaid vendor bills</h2></div><div class="bd"><ol class="steps"><li>Open Reports, then Vendors &amp; Payables, then A/P Aging Detail.</li><li>Set the date to today.</li><li>Choose Excel, then Create New Worksheet, and pick “Create a comma separated values (.csv) file”.</li><li>Choose that file here.</li></ol>
+        <input type="file" id="fopenbill" accept=".csv,text/csv" aria-label="A/P aging detail file"></div></section></div>
     <div id="imp"></div>`;
   $('#fitems').onchange = e => { const f = e.target.files[0]; if (f) parseCsv(f, 'items'); };
   $('#fcust').onchange = e => { const f = e.target.files[0]; if (f) parseCsv(f, 'customers'); };
+  $('#fopeninv').onchange = e => { const f = e.target.files[0]; if (f) parseOpen(f, 'invoices'); };
+  $('#fopenbill').onchange = e => { const f = e.target.files[0]; if (f) parseOpen(f, 'bills'); };
+}
+
+/* Open balances from QuickBooks aging reports */
+const OPEN_FIELDS = {
+  invoices: [
+    ['type', 'Type', ['type', 'transaction type']],
+    ['name', 'Customer', ['name', 'customer', 'customer:job', 'customer name', 'customer full name', 'source name']],
+    ['number', 'Invoice number', ['num', 'no.', 'number', 'invoice #', 'invoice no', 'invoice no.', 'invoice number', 'ref no.', 'ref #']],
+    ['date', 'Date', ['date', 'invoice date', 'txn date', 'transaction date']],
+    ['due', 'Due date', ['due date', 'due']],
+    ['terms', 'Terms', ['terms']],
+    ['po', 'P.O. number', ['p. o. #', 'p.o. #', 'po #', 'po number', 'p.o. no.', 'p.o.', 'po']],
+    ['balance', 'Open balance', ['open balance', 'balance', 'amount due', 'open bal', 'balance due']],
+  ],
+  bills: [
+    ['type', 'Type', ['type', 'transaction type']],
+    ['name', 'Vendor', ['name', 'vendor', 'vendor name', 'source name']],
+    ['number', 'Bill number', ['num', 'ref no.', 'ref #', 'no.', 'bill no', 'bill no.', 'bill #', 'number', 'invoice #']],
+    ['date', 'Date', ['date', 'bill date', 'txn date', 'transaction date']],
+    ['due', 'Due date', ['due date', 'due']],
+    ['balance', 'Open balance', ['open balance', 'balance', 'amount due', 'open bal', 'balance due']],
+  ],
+};
+const qbDate = s => {
+  s = String(s || '').trim();
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (!m) return '';
+  const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+  return `${y}-${String(m[1]).padStart(2, '0')}-${String(m[2]).padStart(2, '0')}`;
+};
+const qbMoney = s => { const t = String(s ?? '').trim(); if (!t) return null; const neg = /^\(.*\)$/.test(t) || /^-/.test(t); const n = num(t.replace(/[^0-9.]/g, '')); return n === null ? null : neg ? -n : n; };
+function parseOpen(file, kind) {
+  window.Papa.parse(file, {
+    header: false, skipEmptyLines: 'greedy',
+    complete: res => {
+      const raw = res.data.map(r => r.map(c => String(c ?? '').trim()));
+      const norm = c => c.toLowerCase().replace(/\s+/g, ' ');
+      let hi = raw.slice(0, 20).findIndex(r => r.some(c => /^(num|no\.?|number|ref no\.?|invoice #|bill no\.?)$/.test(norm(c))) && r.some(c => /balance|amount/.test(norm(c))));
+      if (hi < 0) hi = 0;
+      const seen = {};
+      const headers = raw[hi].map(h => { if (!h) return ''; seen[h] = (seen[h] || 0) + 1; return seen[h] > 1 ? `${h} ${seen[h]}` : h; });
+      const data = raw.slice(hi + 1).map(r => Object.fromEntries(headers.map((h, i) => [h, r[i] ?? '']).filter(([h]) => h)));
+      const hs = headers.filter(Boolean);
+      if (!data.length || !hs.length) { toast('That file has no rows', 'err'); return; }
+      openImportScreen(kind, data, hs);
+    },
+    error: err => fail(err),
+  });
+}
+function openImportScreen(kind, data, headers) {
+  const inv = kind === 'invoices', fields = OPEN_FIELDS[kind];
+  const map = guessMap(fields, headers);
+  const box = $('#imp');
+  const val = (r, k) => map[k] ? String(r[map[k]] ?? '').trim() : '';
+  const types = () => {
+    if (!map.type) return [];
+    const counts = {};
+    for (const r of data) { const t = val(r, 'type'); if (t && qbMoney(val(r, 'balance'))) counts[t] = (counts[t] || 0) + 1; }
+    return Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  };
+  const wanted = t => inv ? /invoice/i.test(t) : /bill|credit/i.test(t);
+  const rows = () => {
+    const tlist = types();
+    const allowed = new Set(tlist.filter((_, i) => $(`[data-type="${i}"]`, box)?.checked).map(([t]) => t));
+    const useParent = $('#parent', box)?.checked;
+    const out = [];
+    for (const r of data) {
+      let name = val(r, 'name');
+      const bal = qbMoney(val(r, 'balance'));
+      if (!name || !bal || /^total\b/i.test(name)) continue;
+      if (tlist.length && !allowed.has(val(r, 'type'))) continue;
+      if (inv && !val(r, 'number')) continue;
+      if (useParent && name.includes(':')) name = name.split(':')[0].trim();
+      out.push({ [inv ? 'customer' : 'vendor']: name, number: val(r, 'number'), date: qbDate(val(r, 'date')), due: qbDate(val(r, 'due')), terms: val(r, 'terms'), po: val(r, 'po'), balance: bal });
+    }
+    return out;
+  };
+  const preview = () => {
+    const list = rows(), credits = inv ? list.filter(r => r.balance < 0).length : 0;
+    const total = list.reduce((a, r) => a + r.balance, 0);
+    $('#prev', box).innerHTML = `<p class="small"><b>${qf(list.length)}</b> ${inv ? 'invoices' : 'bills'} totaling <b>${money(total)}</b>.${credits ? ` ${credits} credit${credits === 1 ? '' : 's'} with a negative balance will be left out; enter those by hand.` : ''} The first 8:</p>
+      <div class="scroll"><table><thead><tr><th>${inv ? 'Customer' : 'Vendor'}</th><th>Number</th><th>Date</th><th>Due</th><th class="num">Open balance</th></tr></thead><tbody>
+      ${list.slice(0, 8).map(r => `<tr><td>${esc(r.customer || r.vendor)}</td><td>${esc(r.number)}</td><td>${fmtDate(r.date)}</td><td>${fmtDate(r.due)}</td><td class="num">${money(r.balance)}</td></tr>`).join('')}</tbody></table></div>`;
+  };
+  const runImport = async () => {
+    const list = rows();
+    if (!list.length) { toast('Nothing to bring over with these settings', 'err'); return; }
+    if (!map.name || !map.balance) { toast(`Choose the ${inv ? 'customer' : 'vendor'} and open balance columns`, 'err'); return; }
+    const total = list.reduce((a, r) => a + r.balance, 0);
+    if (!await confirmBox('Bring over balances', `Bring over ${qf(list.length)} unpaid ${inv ? 'invoices' : 'bills'} totaling ${money(total)}?`, 'Bring them over')) return;
+    const btn = $('#go', box), prog = $('#prog', box);
+    btn.disabled = true;
+    let added = 0, skipped = 0, made = 0, next = null;
+    try {
+      for (let i = 0; i < list.length; i += 200) {
+        const res = await q(sb.rpc(inv ? 'import_open_invoices' : 'import_open_bills', { p_rows: list.slice(i, i + 200) }));
+        added += res.added || 0; skipped += (res.skipped || 0) + (res.credits || 0); made += (res.customers_added ?? res.vendors_added) || 0; next = res.next_invoice ?? next;
+        prog.textContent = `${qf(Math.min(i + 200, list.length))} of ${qf(list.length)}`;
+      }
+      prog.textContent = `Brought over ${qf(added)} ${inv ? 'invoices' : 'bills'}.${skipped ? ` Skipped ${qf(skipped)} already here or not usable.` : ''}${made ? ` Added ${qf(made)} new ${inv ? 'customers' : 'vendors'}.` : ''}${inv && next ? ` New invoices start at #${next}.` : ''}`;
+      ok('Balances brought over');
+      if (!inv) await loadLookups();
+    } finally { btn.disabled = false; }
+  };
+  const draw = () => {
+    const tlist = types();
+    const anyWanted = tlist.some(([t]) => wanted(t));
+    const colons = map.name && data.some(r => val(r, 'name').includes(':'));
+    box.innerHTML = `<section class="panel"><div class="hd"><h2>${inv ? 'Unpaid customer invoices' : 'Unpaid vendor bills'}, ${qf(data.length)} rows in the file</h2></div><div class="bd">
+      <h3>Columns</h3><p class="muted small">Check each match. Rows without ${inv ? 'a customer, an invoice number' : 'a vendor'} and a balance, like headings and totals, are left out.</p>
+      <div class="grid3">${fields.map(([key, label]) => `<div class="field"><label for="o-${key}">${esc(label)}</label><select id="o-${key}" data-k="${key}"><option value="">Skip</option>${headers.map(h => `<option ${map[key] === h ? 'selected' : ''}>${esc(h)}</option>`).join('')}</select></div>`).join('')}</div>
+      ${tlist.length ? `<h3>Kinds to bring over</h3><div class="row">${tlist.map(([t, n], i) => `<label class="check"><input type="checkbox" data-type="${i}" ${(!anyWanted || wanted(t)) ? 'checked' : ''}>${esc(t)} (${n})</label>`).join('')}</div>` : ''}
+      ${colons ? `<label class="check"><input type="checkbox" id="parent" checked>Use the ${inv ? 'customer' : 'vendor'} name before the colon (QuickBooks shows jobs as Customer:Job)</label>` : ''}
+      <h3 style="margin-top:14px">Preview</h3><div id="prev"></div></div>
+      <div class="ft"><span class="row"><button class="primary" id="go">Bring them over</button><span id="prog"></span></span></div></section>`;
+    $$('select[data-k]', box).forEach(sel => { sel.onchange = () => { if (sel.value) map[sel.dataset.k] = sel.value; else delete map[sel.dataset.k]; draw(); }; });
+    $$('input[type=checkbox]', box).forEach(c => { c.onchange = preview; });
+    $('#go', box).onclick = guard(runImport);
+    preview();
+  };
+  draw();
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 function parseCsv(file, kind) {
   window.Papa.parse(file, {
@@ -2001,7 +2347,7 @@ async function viewAccount(_, token) {
         <div class="ft"><button class="primary">Change password</button></div></form></section>
       <section class="panel"><div class="hd"><h2>This device</h2></div><div class="bd">
         <div class="field"><label for="a3">Label printer</label><select id="a3">${Object.entries(LABELS).map(([k, v]) => `<option value="${k}" ${k === size ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></div>
-        ${isStaff() ? `<div class="field"><label for="a4">Default markup % for new parts</label><input id="a4" inputmode="decimal" value="${esc(store.get('defaultMarkup', 40))}"></div>
+        ${isStaff() ? `<div class="field"><label for="a4">${matrix().length ? 'Markup % for new parts priced by hand' : 'Default markup % for new parts'}</label><input id="a4" inputmode="decimal" value="${esc(store.get('defaultMarkup', 40))}"></div>
         <label>Line up checks on this printer, in inches</label><div class="grid2" style="margin-bottom:4px">
           <div class="field"><label for="a10" class="muted" style="font-weight:500">Move right (use a minus to move left)</label><input id="a10" inputmode="decimal" value="${esc(store.get('checkDx', 0))}"></div>
           <div class="field"><label for="a11" class="muted" style="font-weight:500">Move down (use a minus to move up)</label><input id="a11" inputmode="decimal" value="${esc(store.get('checkDy', 0))}"></div></div>
@@ -2031,8 +2377,9 @@ async function viewAccount(_, token) {
       <div class="field"><label for="c4n">Next check number</label><input id="c4n" name="next_check" inputmode="numeric" value="${esc(s.next_check ?? '')}" placeholder="From your check paper"></div></div>
       <p class="small muted" style="margin:0">To pick up where QuickBooks left off, set the next invoice number one past your last QuickBooks invoice. Numbers can only go up.</p></div>
       <div class="ft"><button class="primary">Save numbering</button></div></form>
-    <section class="panel"><div class="hd"><h2>Your data</h2></div><div class="bd"><p style="margin:0 0 12px">Download every customer, unit, part, work order, invoice, payment, order and time punch as spreadsheet files in one zip. Keep a copy somewhere safe once a week.</p>
-      <button id="dlall">${icon('download')}Download everything</button> <span class="muted small" id="dlmsg"></span></div></section>` : ''}`;
+    <form class="panel" id="mxf"><div class="hd"><h2>Markup chart</h2></div><div class="bd" id="mxbox"></div>
+      <div class="ft"><span class="row"><button class="primary">Save chart</button><button type="button" id="mxrep">Reprice parts</button></span></div></form>
+    <section class="panel" id="bkp"><div class="hd"><h2>Backups</h2></div><div class="bd">${skel()}</div></section>` : ''}`;
   $('#out').onclick = guard(async () => { await sb.auth.signOut(); });
   $('#a3').onchange = e => { store.set('labelSize', e.target.value); ok('Label printer saved on this device'); };
   const a4 = $('#a4'); if (a4) a4.onchange = e => { const n = num(e.target.value); if (n !== null) { store.set('defaultMarkup', n); ok('Default markup saved on this device'); } };
@@ -2091,7 +2438,175 @@ async function viewAccount(_, token) {
       route();
     });
   };
-  const dl = $('#dlall'); if (dl) dl.onclick = () => busy(dl, () => exportAll($('#dlmsg')));
+  if (isAdmin()) { markupChartForm($('#mxf')); backupsPanel($('#bkp')); }
+}
+
+/* Markup chart editor (admin) */
+const STARTER_CHART = [{ up_to: 10, markup: 100 }, { up_to: 50, markup: 75 }, { up_to: 100, markup: 60 }, { up_to: 250, markup: 45 }, { up_to: 500, markup: 35 }, { up_to: null, markup: 30 }];
+function markupChartForm(form) {
+  const saved = matrix().length > 0;
+  let rows = sortTiers(saved ? matrix() : STARTER_CHART).map(t => ({ up_to: t.up_to === null ? null : Number(t.up_to), markup: Number(t.markup) }));
+  const box = $('#mxbox', form);
+  const draw = () => {
+    box.innerHTML = `<p class="small" style="margin:0 0 12px">${saved ? 'Sets retail from cost.' : '<b>Not set up yet.</b> These tiers are a starting point. Change them to match how you price, then save.'} Parts with “Price from the markup chart” checked follow it, and their price changes when their cost does.</p>
+      <div class="scroll"><table class="mx"><thead><tr><th>Part cost</th><th>Markup %</th><th class="num ex">Example</th><th></th></tr></thead><tbody>
+      ${rows.map((r, i) => {
+        const lo = i ? rows[i - 1].up_to : 0, ex = r.up_to === null ? (lo || 100) * 2 : r.up_to;
+        return `<tr><td>${r.up_to === null ? `Over ${money(lo || 0)}` : `<span class="row" style="flex-wrap:nowrap;gap:6px"><span class="muted nowrap">Up to $</span><input data-u="${i}" value="${r.up_to}" inputmode="decimal" style="width:104px" aria-label="Cost up to"></span>`}</td>
+          <td><input data-m="${i}" value="${r.markup}" inputmode="decimal" style="width:88px" aria-label="Markup percent"></td>
+          <td class="num muted nowrap ex">${money(ex)} cost sells for ${money(r2(ex * (1 + (Number(r.markup) || 0) / 100)))}</td>
+          <td class="num">${r.up_to === null ? '' : `<button type="button" class="quiet danger icon-only" data-x="${i}" aria-label="Remove tier">${icon('trash')}</button>`}</td></tr>`;
+      }).join('')}</tbody></table></div>
+      <p style="margin:10px 0 0"><button type="button" class="quiet" id="mxadd">${icon('plus')}Add a tier</button></p>`;
+    $$('[data-u]', box).forEach(el => { el.onchange = () => { rows[+el.dataset.u].up_to = num(el.value); draw(); }; });
+    $$('[data-m]', box).forEach(el => { el.onchange = () => { rows[+el.dataset.m].markup = num(el.value); draw(); }; });
+    $$('[data-x]', box).forEach(b => { b.onclick = () => { rows.splice(+b.dataset.x, 1); draw(); }; });
+    $('#mxadd', box).onclick = () => {
+      const fixed = rows.filter(r => r.up_to !== null), top = fixed.length ? fixed[fixed.length - 1] : null;
+      rows.splice(rows.length - 1, 0, { up_to: top ? top.up_to * 2 : 25, markup: top ? top.markup : 50 });
+      draw();
+    };
+  };
+  draw();
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const fixed = rows.filter(r => r.up_to !== null);
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (r.markup === null || r.markup < 0 || r.markup > 1000) { toast('Each markup has to be from 0 to 1000%', 'err'); return; }
+      if (r.up_to !== null && !(r.up_to > 0)) { toast('Each cost has to be more than zero', 'err'); return; }
+    }
+    for (let i = 1; i < fixed.length; i++) if (fixed[i].up_to <= fixed[i - 1].up_to) { toast('Costs have to go up from one tier to the next', 'err'); return; }
+    const clean = sortTiers(rows).map(r => ({ up_to: r.up_to === null ? null : r2(r.up_to), markup: Number(r.markup) }));
+    await busy(e.submitter, async () => {
+      state.settings = await q(sb.from('shop_settings').update({ price_matrix: clean }).eq('id', 1).select('*').single());
+      ok('Markup chart saved. Use Reprice parts to bring existing prices in line.');
+      markupChartForm(form);
+    });
+  };
+  $('#mxrep', form).onclick = guard(() => {
+    if (!matrix().length) { toast('Save the chart first', 'err'); return; }
+    repriceDialog();
+  });
+}
+function repriceDialog() {
+  openDialog('Reprice parts', `<form id="rpf"><label class="radio"><input type="radio" name="who" value="auto" checked><span><b>Parts already on the chart</b><br><span class="muted small">Only parts with “Price from the markup chart” checked</span></span></label>
+    <label class="radio"><input type="radio" name="who" value="all"><span><b>Every part that has a cost</b><br><span class="muted small">Puts them all on the chart. Parts without a cost keep their price.</span></span></label>
+    <div id="rpout" style="margin-top:12px"></div>
+    <div class="row" style="margin-top:12px"><button class="primary" id="rpgo" disabled>Change prices</button></div></form>`, { wide: true });
+  const form = $('#rpf', dlg), out = $('#rpout', dlg), go = $('#rpgo', dlg);
+  let n = 0;
+  const preview = async () => {
+    go.disabled = true;
+    out.innerHTML = '<p class="muted">Checking prices…</p>';
+    const all = form.who.value === 'all';
+    const res = await q(sb.rpc('reprice_items', { p_apply: false, p_all: all }));
+    n = Number(res.count) || 0;
+    out.innerHTML = n ? `<p style="margin:0 0 8px"><b>${qf(n)}</b> price${n === 1 ? '' : 's'} will change.${n > 25 ? ' The 25 biggest changes:' : ''}</p>
+      <div class="scroll" style="max-height:300px"><table class="stack"><thead><tr><th>Part</th><th class="num">Now</th><th class="num">New</th></tr></thead><tbody>
+      ${res.samples.map(r => `<tr><td><b>${esc(r.part_number)}</b> <span class="muted">${esc(r.description || '')}</span></td><td class="num">${money(r.old)}</td><td class="num ${Number(r.new) < Number(r.old) ? 'neg' : ''}">${money(r.new)}</td></tr>`).join('')}</tbody></table></div>`
+      : `<p class="muted" style="margin:0">${all ? 'Every part with a cost already matches the chart.' : 'Every part on the chart already matches it.'}</p>`;
+    go.textContent = n ? `Change ${qf(n)} price${n === 1 ? '' : 's'}` : all ? 'Put every part on the chart' : 'Change prices';
+    go.disabled = !n && !all;
+  };
+  $$('[name=who]', form).forEach(r => { r.onchange = () => preview().catch(fail); });
+  form.onsubmit = async e => {
+    e.preventDefault();
+    await busy(go, async () => {
+      const res = await q(sb.rpc('reprice_items', { p_apply: true, p_all: form.who.value === 'all' }));
+      closeDialog();
+      ok(`${qf(res.count)} price${Number(res.count) === 1 ? '' : 's'} updated`);
+    });
+  };
+  preview().catch(fail);
+}
+
+/* Backups (admin) */
+const kb = n => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+async function backupsPanel(box) {
+  try { await drawBackups(box); }
+  catch (e) {
+    box.innerHTML = `<div class="hd"><h2>Backups</h2></div><div class="bd"><p style="margin:0 0 12px">Couldn’t get the list of backups. ${esc(friendly(e))}</p><button id="bkretry">Try again</button> <button id="dlall">${icon('download')}Download everything</button> <span class="muted small" id="dlmsg"></span></div>`;
+    $('#bkretry', box).onclick = () => backupsPanel(box);
+    const dl = $('#dlall', box); dl.onclick = () => busy(dl, () => exportAll($('#dlmsg', box)));
+  }
+}
+async function drawBackups(box) {
+  const [files, log] = await Promise.all([
+    sb.storage.from('backups').list('', { limit: 20, sortBy: { column: 'name', order: 'desc' } }).then(({ data, error }) => { if (error) throw error; return (data || []).filter(f => f.name.endsWith('.zip')); }),
+    q(sb.from('backup_log').select('*').order('made_at', { ascending: false }).limit(40)),
+  ]);
+  const lastSaved = log.find(l => l.kind !== 'drive'), lastDrive = log.find(l => l.kind === 'drive');
+  const when = l => new Date(l.made_at).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const fileDate = name => { const m = name.match(/(\d{4}-\d{2}-\d{2})(?:-(\d{2})(\d{2}))?/); return m ? fmtDate(m[1]) + (m[2] ? `, ${Number(m[2]) % 12 || 12}:${m[3]} ${Number(m[2]) < 12 ? 'a.m.' : 'p.m.'}` : '') : name; };
+  box.innerHTML = `<div class="hd"><h2>Backups</h2></div><div class="bd">
+    <p style="margin:0 0 12px">Every Sunday at 2 a.m. the app saves a copy of everything: customers, parts, work orders, invoices, payments, bills and time. It keeps the last 12. Each copy is a zip of spreadsheets that opens in Excel.</p>
+    <dl class="facts"><dt>Last copy</dt><dd>${lastSaved ? esc(when(lastSaved)) : 'None yet'}</dd>
+      <dt>Google Drive</dt><dd>${lastDrive ? `Last copy sent ${esc(when(lastDrive))}` : 'Not set up yet'} <button class="quiet mini" id="bkdrive">${lastDrive ? 'Set up again' : 'Set up Google Drive copies'}</button></dd></dl></div>
+    ${files.length ? `<table class="stack"><thead><tr><th>Saved copy</th><th class="num">Size</th><th></th></tr></thead><tbody>
+      ${files.map((f, i) => `<tr><td>${esc(fileDate(f.name))}</td><td class="num">${f.metadata?.size ? kb(f.metadata.size) : ''}</td><td class="num"><button class="quiet" data-bk="${i}">${icon('download')}Download</button></td></tr>`).join('')}</tbody></table>` : ''}
+    <div class="ft"><span class="row"><button id="bknow">Back up now</button><button id="dlall">${icon('download')}Download everything</button><span class="muted small" id="dlmsg"></span></span></div>`;
+  $$('[data-bk]', box).forEach(b => {
+    b.onclick = guard(async () => {
+      const f = files[+b.dataset.bk];
+      const { data, error } = await sb.storage.from('backups').download(f.name);
+      if (error) throw error;
+      downloadBlob(`${state.settings.shop_name} ${f.name.replace(/^shop-data-/, 'data ')}`, data);
+    });
+  });
+  const now = $('#bknow', box);
+  now.onclick = () => busy(now, async () => {
+    const { data, error } = await sb.functions.invoke('backup', { body: { mode: 'manual' } });
+    if (error) throw error;
+    if (data?.error) throw new Error(data.error);
+    ok(`Backup saved, ${qf(data.rows)} rows`);
+    await drawBackups(box);
+  });
+  const dl = $('#dlall', box); dl.onclick = () => busy(dl, () => exportAll($('#dlmsg', box)));
+  $('#bkdrive', box).onclick = guard(driveSetupDialog);
+}
+async function driveSetupDialog() {
+  const key = await q(sb.rpc('backup_drive_key'));
+  if (!key) { toast('Only the admin can set this up', 'err'); return; }
+  const script = `// ${state.settings.shop_name}: copies the shop app's data into Google Drive every Sunday.
+// Run "setup" once. It saves a copy now and sets up the weekly copy.
+const BACKUP_URL = '${CFG.supabaseUrl}/functions/v1/backup';
+const BACKUP_KEY = '${key}'; // keep this private: it lets someone download the shop's data
+const FOLDER_NAME = 'Vanderbeek shop app backups';
+const KEEP = 52; // copies to keep, one a week
+
+function setup() {
+  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('backup').timeBased().onWeekDay(ScriptApp.WeekDay.SUNDAY).atHour(5).create();
+  backup();
+}
+
+function backup() {
+  const res = UrlFetchApp.fetch(BACKUP_URL, { method: 'get', headers: { 'x-backup-key': BACKUP_KEY }, muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) throw new Error('Backup failed: ' + res.getResponseCode() + ' ' + res.getContentText().slice(0, 300));
+  const folders = DriveApp.getFoldersByName(FOLDER_NAME);
+  const folder = folders.hasNext() ? folders.next() : DriveApp.createFolder(FOLDER_NAME);
+  const day = Utilities.formatDate(new Date(), 'America/Chicago', 'yyyy-MM-dd');
+  folder.createFile(res.getBlob().setName('Shop data ' + day + '.zip'));
+  const files = [];
+  const it = folder.getFiles();
+  while (it.hasNext()) files.push(it.next());
+  files.sort((a, b) => b.getDateCreated() - a.getDateCreated());
+  files.slice(KEEP).forEach(f => f.setTrashed(true));
+}
+`;
+  openDialog('Copy backups to Google Drive', `<ol class="steps">
+      <li>On a computer, sign in to the Google account that should hold the backups, then go to <b>script.google.com</b> and click <b>New project</b>.</li>
+      <li>Delete what’s in the editor, paste the script below, and click the save icon.</li>
+      <li>In the bar above the code, pick <b>setup</b> and click <b>Run</b>. Google asks for permission: choose your account, click <b>Advanced</b>, then <b>Go to Untitled project</b>, then <b>Allow</b>. Google shows that warning for any script you write yourself.</li>
+      <li>Check Google Drive for a folder named “Vanderbeek shop app backups” with today’s copy. A new copy lands there every Sunday morning, and the last 52 are kept.</li></ol>
+    <textarea id="drvs" readonly spellcheck="false" style="width:100%;min-height:220px;font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace" aria-label="Google Drive backup script">${esc(script)}</textarea>
+    <div class="row" style="margin-top:10px"><button class="primary" id="drvc">Copy script</button><span class="muted small">Keep this script private. It holds the key that lets it download your data.</span></div>`, { wide: true });
+  $('#drvc', dlg).onclick = async () => {
+    const ta = $('#drvs', dlg);
+    try { await navigator.clipboard.writeText(ta.value); } catch { ta.select(); document.execCommand('copy'); }
+    ok('Script copied');
+  };
 }
 
 /* ---------- Time clock page ---------- */
@@ -3152,16 +3667,43 @@ function bindChartTips(root, months) {
     el.onmouseleave = el.onblur = () => { tip.hidden = true; };
   });
 }
+const qStart = s => { const m = Number(s.slice(5, 7)); return `${s.slice(0, 4)}-${String(Math.floor((m - 1) / 3) * 3 + 1).padStart(2, '0')}-01`; };
+function reportMonths(from, to) { const out = []; for (let m = monthStart(from); m <= to && out.length < 61; m = addMonths(m, 1)) out.push(m); return out; }
 async function viewReports(_, token) {
-  const t = todayStr(), y = Number(t.slice(0, 4));
+  const t = todayStr(), y = Number(t.slice(0, 4)), qs = qStart(t);
   const R = {
     month: [monthStart(t), t, 'This month'], last: [addMonths(t, -1), monthEnd(addMonths(t, -1)), 'Last month'],
+    quarter: [qs, t, 'This quarter'], lastq: [addMonths(qs, -3), addDays(qs, -1), 'Last quarter'],
     year: [`${y}-01-01`, t, 'This year'], lastyear: [`${y - 1}-01-01`, `${y - 1}-12-31`, 'Last year'],
     twelve: [addMonths(t, -11), t, 'Last 12 months'], custom: [store.get('repFrom', monthStart(t)), store.get('repTo', t), 'Pick dates'],
   };
   let rk = store.get('repRange', 'twelve');
   if (!R[rk]) rk = 'twelve';
   const [from, to] = R[rk];
+  const TABS = [['overview', 'Overview'], ['tax', 'Sales tax'], ['accountant', 'For the accountant']];
+  let tab = store.get('repTab', 'overview');
+  if (!TABS.some(x => x[0] === tab)) tab = 'overview';
+  const rangeText = `${fmtDay(from, { month: 'short', day: 'numeric', year: 'numeric' })} to ${fmtDay(to, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+  main.innerHTML = `${ph('Reports', rangeText)}
+    <div class="row" style="margin:0 0 12px"><span class="seg" id="rrs">${Object.entries(R).map(([k, v]) => `<button data-r="${k}" class="${k === rk ? 'on' : ''}">${v[2]}</button>`).join('')}</span>
+      ${rk === 'custom' ? `<input type="date" id="rfrom" value="${from}" style="width:auto" aria-label="From"><input type="date" id="rto" value="${to}" style="width:auto" aria-label="To">` : ''}</div>
+    <div class="tabs rtabs" id="rtabs">${TABS.map(([k, v]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${v}</button>`).join('')}</div>
+    <div id="rpane">${skel()}</div>`;
+  $$('#rrs button').forEach(b => { b.onclick = () => { store.set('repRange', b.dataset.r); route(); }; });
+  const rf = $('#rfrom'), rt = $('#rto');
+  if (rf) rf.onchange = rt.onchange = () => { if (rf.value && rt.value && rf.value <= rt.value) { store.set('repFrom', rf.value); store.set('repTo', rt.value); route(); } };
+  const show = async k => {
+    store.set('repTab', k);
+    $$('#rtabs button').forEach(b => b.classList.toggle('on', b.dataset.t === k));
+    const pane = $('#rpane');
+    pane.innerHTML = skel();
+    await REPORT_PANES[k](pane, from, to, rangeText, token);
+  };
+  $$('#rtabs button').forEach(b => { b.onclick = () => show(b.dataset.t).catch(fail); });
+  await show(tab);
+}
+const REPORT_PANES = {
+  async overview(pane, from, to, rangeText, token) {
   const [sales, pays, parts, techs, owed] = await Promise.all([
     q(sb.rpc('report_sales', { p_from: from, p_to: to })),
     q(sb.rpc('report_payments', { p_from: from, p_to: to })),
@@ -3169,7 +3711,7 @@ async function viewReports(_, token) {
     q(sb.rpc('report_techs', { p_from: from, p_to: to })),
     q(sb.from('invoices').select('balance').eq('status', 'open').limit(5000)),
   ]);
-  if (!live(token)) return;
+  if (!live(token) || !pane.isConnected) return;
   const months = [];
   for (let m = monthStart(from); m <= to; m = addMonths(m, 1)) {
     const r = sales.find(x => x.month.slice(0, 7) === m.slice(0, 7));
@@ -3183,11 +3725,7 @@ async function viewReports(_, token) {
   const received = Object.values(byMethod).reduce((a, b) => a + b, 0);
   const owedNow = owed.reduce((a, i) => a + Number(i.balance), 0);
   const techRows = techs.map(r => ({ ...r, name: personName(r.employee_id) || 'Former employee', shift: Number(r.shift_hours), job: Number(r.job_hours), billed: Number(r.billed_hours) })).sort((a, b) => a.name.localeCompare(b.name));
-  const rangeText = `${fmtDay(from, { month: 'short', day: 'numeric', year: 'numeric' })} to ${fmtDay(to, { month: 'short', day: 'numeric', year: 'numeric' })}`;
-  main.innerHTML = `${ph('Reports', rangeText)}
-    <div class="row" style="margin:0 0 16px"><span class="seg" id="rrs">${Object.entries(R).map(([k, v]) => `<button data-r="${k}" class="${k === rk ? 'on' : ''}">${v[2]}</button>`).join('')}</span>
-      ${rk === 'custom' ? `<input type="date" id="rfrom" value="${from}" style="width:auto" aria-label="From"><input type="date" id="rto" value="${to}" style="width:auto" aria-label="To">` : ''}</div>
-    <div class="kv"><div><span>Sales before tax</span><b>${money(S.parts + S.labor)}</b></div><div><span>Parts profit</span><b>${money(pRev - pCost)}</b></div>
+  pane.innerHTML = `<div class="kv"><div><span>Sales before tax</span><b>${money(S.parts + S.labor)}</b></div><div><span>Parts profit</span><b>${money(pRev - pCost)}</b></div>
       <div><span>Sales tax collected</span><b>${money(S.tax)}</b></div><div><span>Money taken in</span><b>${money(received)}</b></div>
       <div><span>Owed to the shop now</span><b><a href="#invoices" id="rowed" style="color:inherit">${money(owedNow)}</a></b></div></div>
     <section class="panel"><div class="hd"><h2>Sales by month</h2><span class="muted small">Before tax, from invoices. Voided invoices don’t count.</span><button class="quiet" data-csv="sales">${icon('download')}CSV</button></div>
@@ -3209,17 +3747,110 @@ async function viewReports(_, token) {
         ${parts.slice(0, 150).map(p => { const pr = Number(p.revenue) - Number(p.cost); return `<tr><td><b>${esc(p.part_number || 'Non-stock')}</b> <span class="muted">${esc(p.description || '')}</span>${Number(p.missing_cost) ? ' <span class="tag warn-tag">No cost</span>' : ''}</td><td class="num">${qf(p.qty)}</td><td class="num">${money(p.revenue)}</td><td class="num">${money(p.cost)}</td><td class="num ${pr < 0 ? 'neg' : ''}">${money(pr)}</td><td class="num">${Number(p.revenue) ? pct(pr / Number(p.revenue) * 100) : ''}</td></tr>`; }).join('')}
         <tr class="sumrow"><td><b>All parts</b></td><td></td><td class="num"><b>${money(pRev)}</b></td><td class="num"><b>${money(pCost)}</b></td><td class="num"><b>${money(pRev - pCost)}</b></td><td class="num"><b>${pRev ? pct((pRev - pCost) / pRev * 100) : ''}</b></td></tr></tbody></table></div>
         ${parts.length > 150 ? '<div class="ft">Showing the top 150 by sales. The CSV has every part.</div>' : ''}` : '<p class="empty">No parts sold in these dates.</p>'}</section>`;
-  if (S.invoices && months.length > 1) bindChartTips(main, months);
-  $$('#rrs button').forEach(b => { b.onclick = () => { store.set('repRange', b.dataset.r); route(); }; });
-  const rf = $('#rfrom'), rt = $('#rto');
-  if (rf) rf.onchange = rt.onchange = () => { if (rf.value && rt.value && rf.value <= rt.value) { store.set('repFrom', rf.value); store.set('repTo', rt.value); route(); } };
-  $('#rowed').onclick = () => store.set('invTab', 'aging');
+  if (S.invoices && months.length > 1) bindChartTips(pane, months);
+  $('#rowed', pane).onclick = () => store.set('invTab', 'aging');
   const CSV = {
     sales: () => [['Month', 'Invoices', 'Parts', 'Labor', 'Sales tax', 'Total'], ...months.map(m => [m.month.slice(0, 7), m.invoices, h2(m.parts), h2(m.labor), h2(m.tax), h2(m.total)])],
     techs: () => [['Tech', 'Clocked in hours', 'Job clock hours', 'Billed hours'], ...techRows.map(r => [r.name, h2(r.shift), h2(r.job), h2(r.billed)])],
     parts: () => [['Part number', 'Description', 'Qty sold', 'Sales', 'Cost', 'Profit', 'Lines missing cost'], ...parts.map(p => [p.part_number, p.description, p.qty, h2(p.revenue), h2(p.cost), h2(Number(p.revenue) - Number(p.cost)), p.missing_cost])],
   };
-  $$('[data-csv]').forEach(b => { b.onclick = () => download(`${b.dataset.csv === 'sales' ? 'Sales by month' : b.dataset.csv === 'techs' ? 'Tech hours' : 'Parts profit'} ${from} to ${to}.csv`, '﻿' + CSV[b.dataset.csv]().map(r => r.map(csvCell).join(',')).join('\r\n')); });
+  $$('[data-csv]', pane).forEach(b => { b.onclick = () => download(`${b.dataset.csv === 'sales' ? 'Sales by month' : b.dataset.csv === 'techs' ? 'Tech hours' : 'Parts profit'} ${from} to ${to}.csv`, '﻿' + CSV[b.dataset.csv]().map(r => r.map(csvCell).join(',')).join('\r\n')); });
+  },
+
+  async tax(pane, from, to, rangeText, token) {
+    const rows = await q(sb.rpc('report_tax', { p_from: from, p_to: to }));
+    if (!live(token) || !pane.isConnected) return;
+    const rate = Number(state.settings.tax_rate) || 0;
+    const ms = reportMonths(from, to).map(m => {
+      const r = rows.find(x => x.month.slice(0, 7) === m.slice(0, 7)) || {};
+      return { month: m, invoices: Number(r.invoices || 0), gross: Number(r.gross || 0), exempt: Number(r.exempt || 0), nontaxable: Number(r.nontaxable || 0), taxable: Number(r.taxable || 0), tax: Number(r.tax || 0) };
+    });
+    const T = ms.reduce((a, m) => { for (const k of ['invoices', 'gross', 'exempt', 'nontaxable', 'taxable', 'tax']) a[k] += m[k]; return a; }, { invoices: 0, gross: 0, exempt: 0, nontaxable: 0, taxable: 0, tax: 0 });
+    const COLS = [['gross', 'Gross sales'], ['exempt', 'Sold to tax-exempt customers'], ['nontaxable', 'Not taxable'], ['taxable', 'Taxable sales'], ['tax', 'Sales tax collected']];
+    pane.innerHTML = `<div class="kv"><div><span>Gross sales</span><b>${money(T.gross)}</b></div><div><span>Taxable sales</span><b>${money(T.taxable)}</b></div><div><span>Sales tax collected</span><b>${money(T.tax)}</b></div></div>
+      <section class="panel"><div class="hd"><h2>Sales tax by month</h2><span class="muted small">${esc(rangeText)}</span><button class="quiet" id="txcsv">${icon('download')}CSV</button><button class="quiet" id="txprint">${icon('print')}Print</button></div>
+        <div class="scroll"><table class="stack"><thead><tr><th>Month</th><th class="num">Invoices</th>${COLS.map(c => `<th class="num">${c[1]}</th>`).join('')}</tr></thead><tbody>
+        ${ms.map(m => `<tr><td>${esc(fmtMonth(m.month, true))}</td><td class="num" data-l="Invoices">${m.invoices}</td>${COLS.map(([k, l]) => `<td class="num" data-l="${l}">${money(m[k])}</td>`).join('')}</tr>`).join('')}
+        <tr class="sumrow"><td><b>Total</b></td><td class="num"><b>${T.invoices}</b></td>${COLS.map(([k]) => `<td class="num"><b>${money(T[k])}</b></td>`).join('')}</tr></tbody></table></div>
+        <div class="ft">Gross sales are parts and labor before tax, by invoice date. Not taxable covers labor and parts that aren’t marked taxable. Voided invoices and balances brought over from QuickBooks don’t count. Your tax rate is set to ${qf(rate)}%. Have your accountant check the first return you file from these numbers.</div></section>`;
+    const table = () => [['Month', 'Invoices', ...COLS.map(c => c[1])], ...ms.map(m => [m.month.slice(0, 7), m.invoices, ...COLS.map(([k]) => h2(m[k]))]), ['Total', T.invoices, ...COLS.map(([k]) => h2(T[k]))]];
+    $('#txcsv', pane).onclick = () => download(`Sales tax ${from} to ${to}.csv`, '﻿' + table().map(r => r.map(csvCell).join(',')).join('\r\n'));
+    $('#txprint', pane).onclick = () => printHtml(`<div class="hdr"><div>${shopBlock()}</div><div style="text-align:right"><h1>Sales tax</h1>${esc(rangeText)}</div></div>
+      <table><thead><tr><th>Month</th><th class="r">Invoices</th>${COLS.map(c => `<th class="r">${c[1]}</th>`).join('')}</tr></thead><tbody>
+      ${ms.map(m => `<tr><td>${esc(fmtMonth(m.month, true))}</td><td class="r">${m.invoices}</td>${COLS.map(([k]) => `<td class="r">${money(m[k])}</td>`).join('')}</tr>`).join('')}
+      <tr><td><b>Total</b></td><td class="r"><b>${T.invoices}</b></td>${COLS.map(([k]) => `<td class="r"><b>${money(T[k])}</b></td>`).join('')}</tr></tbody></table>
+      <p style="margin-top:14px;font-size:9.5pt">Tax rate ${qf(rate)}%. Gross sales are parts and labor before tax, by invoice date. Printed ${esc(new Date().toLocaleDateString('en-US'))}.</p>`);
+  },
+
+  async accountant(pane, from, to, rangeText, token) {
+    const [sales, tax, pays, ap] = await Promise.all([
+      q(sb.rpc('report_sales', { p_from: from, p_to: to })), q(sb.rpc('report_tax', { p_from: from, p_to: to })),
+      q(sb.rpc('report_payments', { p_from: from, p_to: to })), q(sb.rpc('report_ap', { p_from: from, p_to: to })),
+    ]);
+    if (!live(token) || !pane.isConnected) return;
+    const find = (list, m) => list.find(x => x.month.slice(0, 7) === m.slice(0, 7)) || {};
+    const ms = reportMonths(from, to).map(m => {
+      const sl = find(sales, m), tx = find(tax, m), a = find(ap, m);
+      const paid = pays.filter(p => p.month.slice(0, 7) === m.slice(0, 7)).reduce((x, p) => x + Number(p.amount), 0);
+      return { month: m, parts: Number(sl.parts || 0), labor: Number(sl.labor || 0), taxable: Number(tx.taxable || 0), tax: Number(sl.tax || 0), total: Number(sl.total || 0), received: paid, bills: Number(a.bills || 0), paidOut: Number(a.paid_out || 0) };
+    });
+    const T = ms.reduce((a, m) => { for (const k of Object.keys(a)) a[k] += m[k]; return a; }, { parts: 0, labor: 0, taxable: 0, tax: 0, total: 0, received: 0, bills: 0, paidOut: 0 });
+    const byMethod = {};
+    for (const p of pays) byMethod[p.method] = (byMethod[p.method] || 0) + Number(p.amount);
+    const COLS = [['parts', 'Parts sales'], ['labor', 'Labor sales'], ['tax', 'Sales tax'], ['total', 'Invoiced'], ['received', 'Payments received'], ['bills', 'Vendor bills'], ['paidOut', 'Paid to vendors']];
+    pane.innerHTML = `<div class="cols2">
+      <section class="panel"><div class="hd"><h2>Money in</h2></div><table class="kvt"><tbody>
+        <tr><td>Parts sales</td><td class="num">${money(T.parts)}</td></tr><tr><td>Labor sales</td><td class="num">${money(T.labor)}</td></tr>
+        <tr><td>Sales tax collected</td><td class="num">${money(T.tax)}</td></tr><tr class="sumrow"><td><b>Invoiced</b></td><td class="num"><b>${money(T.total)}</b></td></tr>
+        ${Object.entries(PAY).map(([k, v]) => byMethod[k] ? `<tr><td>Received by ${v.toLowerCase()}</td><td class="num">${money(byMethod[k])}</td></tr>` : '').join('')}
+        <tr class="sumrow"><td><b>Payments received</b></td><td class="num"><b>${money(T.received)}</b></td></tr></tbody></table></section>
+      <section class="panel"><div class="hd"><h2>Money out</h2></div><table class="kvt"><tbody>
+        <tr><td>Bills entered from vendors</td><td class="num">${money(T.bills)}</td></tr>
+        <tr class="sumrow"><td><b>Paid to vendors</b></td><td class="num"><b>${money(T.paidOut)}</b></td></tr></tbody></table>
+        <div class="ft">Payroll isn’t in here. Your accountant runs it from the hours on the Time clock page.</div></section></div>
+      <section class="panel"><div class="hd"><h2>By month</h2><span class="muted small">${esc(rangeText)}</span><button class="primary" id="acczip">${icon('download')}Download for the accountant</button><button class="quiet" id="accprint">${icon('print')}Print</button></div>
+        <div class="scroll"><table class="stack"><thead><tr><th>Month</th>${COLS.map(c => `<th class="num">${c[1]}</th>`).join('')}</tr></thead><tbody>
+        ${ms.map(m => `<tr><td>${esc(fmtMonth(m.month, true))}</td>${COLS.map(([k, l]) => `<td class="num" data-l="${l}">${money(m[k])}</td>`).join('')}</tr>`).join('')}
+        <tr class="sumrow"><td><b>Total</b></td>${COLS.map(([k]) => `<td class="num"><b>${money(T[k])}</b></td>`).join('')}</tr></tbody></table></div>
+        <div class="ft">The download is a zip of spreadsheets with every invoice, payment received, vendor bill and check written in these dates, plus this summary. It opens in Excel and imports into most accounting programs.</div></section>`;
+    $('#accprint', pane).onclick = () => printHtml(`<div class="hdr"><div>${shopBlock()}</div><div style="text-align:right"><h1>Monthly summary</h1>${esc(rangeText)}</div></div>
+      <table><thead><tr><th>Month</th>${COLS.map(c => `<th class="r">${c[1]}</th>`).join('')}</tr></thead><tbody>
+      ${ms.map(m => `<tr><td>${esc(fmtMonth(m.month, true))}</td>${COLS.map(([k]) => `<td class="r">${money(m[k])}</td>`).join('')}</tr>`).join('')}
+      <tr><td><b>Total</b></td>${COLS.map(([k]) => `<td class="r"><b>${money(T[k])}</b></td>`).join('')}</tr></tbody></table>
+      <p style="margin-top:14px;font-size:9.5pt">Sales by invoice date, voided invoices left out. Payments by the date received. Printed ${esc(new Date().toLocaleDateString('en-US'))}.</p>`);
+    const zb = $('#acczip', pane);
+    zb.onclick = () => busy(zb, async () => {
+      const files = await accountantFiles(from, to, ms, COLS);
+      downloadBlob(`${state.settings.shop_name} for the accountant ${from} to ${to}.zip`, makeZip(files));
+      ok('Download ready');
+    });
+  },
+};
+async function allRows(make) {
+  const out = [];
+  for (let i = 0; ; i += 1000) { const page = await q(make().range(i, i + 999)); out.push(...page); if (page.length < 1000) return out; }
+}
+async function accountantFiles(from, to, ms, COLS) {
+  const csv = rows => '﻿' + rows.map(r => r.map(csvCell).join(',')).join('\r\n');
+  const [invs, pays, bills, vpay] = await Promise.all([
+    allRows(() => sb.from('invoices').select('id, invoice_date, due_date, status, parts_total, labor_total, taxable_total, tax, total, balance, work_order_id, po_number, customers(name)').eq('opening', false).gte('invoice_date', from).lte('invoice_date', to).order('id')),
+    allRows(() => sb.from('payments').select('id, paid_on, method, reference, amount, invoice_id, invoices(status, customers(name))').gte('paid_on', from).lte('paid_on', to).order('id')),
+    allRows(() => sb.from('vendor_bills').select('id, bill_date, due_date, bill_number, amount, status, memo, vendors(name)').eq('opening', false).gte('bill_date', from).lte('bill_date', to).order('id')),
+    allRows(() => sb.from('vendor_payments').select('id, paid_on, method, reference, amount, memo, voided_at, vendors(name)').gte('paid_on', from).lte('paid_on', to).order('id')),
+  ]);
+  const ST = { open: 'Open', paid: 'Paid', void: 'Void' };
+  return [
+    { name: 'Summary by month.csv', text: csv([['Month', ...COLS.map(c => c[1])], ...ms.map(m => [m.month.slice(0, 7), ...COLS.map(([k]) => h2(m[k]))])]) },
+    { name: 'Invoices.csv', text: csv([['Date', 'Invoice', 'Customer', 'Status', 'Parts', 'Labor', 'Taxable', 'Sales tax', 'Total', 'Balance due', 'Due date', 'Work order', 'P.O.'],
+      ...invs.map(i => [i.invoice_date, i.id, i.customers?.name, ST[i.status], h2(i.parts_total), h2(i.labor_total), h2(i.taxable_total), h2(i.tax), h2(i.total), h2(i.balance), i.due_date, i.work_order_id, i.po_number])]) },
+    { name: 'Payments received.csv', text: csv([['Date', 'Invoice', 'Customer', 'Method', 'Check or reference', 'Amount', 'Invoice voided'],
+      ...pays.map(p => [p.paid_on, p.invoice_id, p.invoices?.customers?.name, PAY[p.method] || p.method, p.reference, h2(p.amount), p.invoices?.status === 'void' ? 'Yes' : ''])]) },
+    { name: 'Vendor bills.csv', text: csv([['Bill date', 'Vendor', 'Bill number', 'Amount', 'Due date', 'Status', 'Memo'],
+      ...bills.map(b => [b.bill_date, b.vendors?.name, b.bill_number, h2(b.amount), b.due_date, ST[b.status], b.memo])]) },
+    { name: 'Paid to vendors.csv', text: csv([['Date', 'Vendor', 'Method', 'Check or reference', 'Amount', 'Memo', 'Voided'],
+      ...vpay.map(v => [v.paid_on, v.vendors?.name, PAYV[v.method] || v.method, v.reference, h2(v.amount), v.memo, v.voided_at ? 'Yes' : ''])]) },
+    { name: 'README.txt', text: `${state.settings.shop_name}, ${from} to ${to}.\r\nInvoices are by invoice date and payments by the date received. Voided invoices are listed with status Void and are left out of the summary.\r\nBalances brought over from QuickBooks on the switch-over day are left out; they were already in QuickBooks.\r\n` },
+  ];
 }
 
 /* ---------- Download everything (zip of CSV files) ---------- */
@@ -3255,7 +3886,7 @@ function downloadBlob(name, blob) {
 }
 const EXPORT = [['customers', 'id'], ['units', 'id'], ['vendors', 'id'], ['items', 'id'], ['item_costs', 'item_id'], ['item_barcodes', 'barcode'], ['inventory_txns', 'id'],
   ['work_orders', 'id'], ['wo_parts', 'id'], ['wo_labor', 'id'], ['wo_photos', 'id'], ['invoices', 'id'], ['invoice_lines', 'id'], ['payments', 'id'],
-  ['special_orders', 'id'], ['purchase_orders', 'id'], ['po_lines', 'id'], ['vendor_bills', 'id'], ['vendor_payments', 'id'], ['time_punches', 'id'], ['job_time', 'id'], ['schedule_events', 'id'], ['profiles', 'id'], ['shop_settings', 'id']];
+  ['special_orders', 'id'], ['purchase_orders', 'id'], ['po_lines', 'id'], ['vendor_bills', 'id'], ['vendor_payments', 'id'], ['job_templates', 'id'], ['job_template_parts', 'id'], ['job_template_labor', 'id'], ['time_punches', 'id'], ['job_time', 'id'], ['schedule_events', 'id'], ['profiles', 'id'], ['shop_settings', 'id']];
 function toCsv(rows) {
   if (!rows.length) return '';
   const keys = [...new Set(rows.flatMap(r => Object.keys(r)))];
@@ -3563,7 +4194,7 @@ function printTestCheck() {
 }
 
 const ROUTES = { home: viewHome, time: viewTime, schedule: viewSchedule, scan: viewScan, inventory: viewInventory, item: viewItem, 'new-item': viewNewItem, workorders: viewWorkOrders, wo: viewWO, 'new-wo': viewNewWO, customers: viewCustomers, customer: viewCustomer, employees: viewEmployees, import: viewImport, account: viewAccount,
-  'new-est': (id, token) => viewNewWO(id, token, 'estimate'), invoices: viewInvoices, invoice: viewInvoice, bills: viewBills, orders: viewOrders, po: viewPO, reports: viewReports };
+  'new-est': (id, token) => viewNewWO(id, token, 'estimate'), jobs: viewJobs, job: viewJob, invoices: viewInvoices, invoice: viewInvoice, bills: viewBills, orders: viewOrders, po: viewPO, reports: viewReports };
 
 /* ---------- start ---------- */
 sb.auth.onAuthStateChange(event => { if (event === 'SIGNED_OUT' && state.me) showLogin(); });

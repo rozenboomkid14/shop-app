@@ -85,6 +85,14 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
 - **Download everything:** every table as CSV files in one zip (admin, under Account).
 - **Look:** sharper corners, firmer buttons with a pressed state, consistent borders.
 
+## Phase 5: switching over from QuickBooks
+
+- **Markup chart** (admin, under Account): cost tiers with a markup for each. Parts with "Price from the markup chart" checked get their retail from the chart, and it follows the cost when parts are received at a new cost. "Reprice parts" previews the changes before applying them, for parts already on the chart or for every part with a cost.
+- **Saved jobs** (admin and office): parts and labor for jobs done over and over, like a strobe kit install. Add one to a work order or estimate in one tap, pick one when starting a new work order or estimate, or save a finished work order as a saved job. Stocked parts use their price on the day; labor without a rate uses the shop rate.
+- **Bring over open balances** (Import page): unpaid customer invoices from the QuickBooks A/R Aging Detail report and unpaid vendor bills from the A/P Aging Detail report. Each comes over as one line with its open balance, keeps its QuickBooks number, and is skipped if it was already brought over. These balances stay out of sales and sales tax reports.
+- **Reports tabs:** Sales tax (gross, tax-exempt, non-taxable and taxable sales, tax collected, by month or quarter, print and CSV) and For the accountant (money in and out by month, plus a zip of every invoice, payment, vendor bill and check in the dates).
+- **Weekly backups:** every Sunday at 2 a.m. Iowa time a database job calls the `backup` Edge Function, which saves a zip of every table in the private `backups` storage bucket and keeps the last 12. Admins can download them or back up now under Account. "Set up Google Drive copies" gives a Google Apps Script that pulls a copy into Drive every Sunday. The key it uses is kept in the database vault, never in this repository.
+
 ## How it's built
 
 - `index.html`, `app.js`: the whole app, plain JavaScript with no build step
@@ -93,4 +101,5 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
 - Database and logins: Supabase (Postgres with row-level security). Employee logins are created by the `employees` Edge Function, so the service key never reaches a device.
 - `brand/`: logo and photo; `fonts/`: Barlow (SIL Open Font License); `vendor/icons.js`: Lucide icons (ISC)
 - `supabase/functions/employees`: the employee login function
+- `supabase/functions/backup`: the weekly backup function
 - Hosting: GitHub Pages from the `main` branch
