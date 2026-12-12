@@ -595,7 +595,7 @@ async function loadLookups() {
   if (settings) state.settings = settings;
 }
 const NAV = () => [
-  ['home', 'Dashboard', 'dashboard'], ['schedule', 'Schedule', 'schedule'], ['workorders', 'Work orders', 'workorders'], ['needs', 'Needs done', 'needs'],
+  ['home', 'Dashboard', 'dashboard'], ['schedule', 'Schedule', 'schedule'], ['workorders', 'Work orders', 'workorders'], ['needs', 'Needs done', 'needs'], ['notes', 'My notes', 'note'],
   ...(isStaff() ? [['invoices', 'Invoices', 'invoices'], ['bills', 'Bills', 'bills'], ['orders', 'Parts orders', 'orders'], ['receiving', 'Receiving', 'receive']] : []),
   ['time', 'Time clock', 'clock'], ['inventory', 'Inventory', 'inventory'], ['scan', 'Scan', 'scan'], ...(isStaff() ? [['customers', 'Customers', 'customers']] : []),
   null,
@@ -619,7 +619,7 @@ function renderShell() {
 
 /* ---------- router ---------- */
 let routeToken = 0;
-const navGroup = n => ({ item: 'inventory', 'new-item': 'inventory', wo: 'workorders', 'new-wo': 'workorders', 'new-est': 'workorders', jobs: 'workorders', job: 'workorders', customer: 'customers', invoice: 'invoices', po: 'orders', receive: 'receiving' }[n] || n);
+const navGroup = n => ({ item: 'inventory', 'new-item': 'inventory', wo: 'workorders', 'new-wo': 'workorders', 'new-est': 'workorders', jobs: 'workorders', job: 'workorders', customer: 'customers', invoice: 'invoices', po: 'orders', receive: 'receiving', note: 'notes' }[n] || n);
 const STAFF_ONLY = ['import', 'new-item', 'invoices', 'invoice', 'bills', 'orders', 'po', 'reports', 'jobs', 'job', 'customers', 'customer', 'receiving', 'receive', 'sales'];
 const live = t => t === routeToken;
 function dropChannel() { if (state.channel) { sb.removeChannel(state.channel); state.channel = null; } }
@@ -1879,6 +1879,195 @@ function printWO(wo, parts, labor = []) {
     <tr><td colspan="3" class="r"><b>Labor</b></td><td class="r"><b>${money(ltotal)}</b></td></tr></tbody></table>` : ''}
     ${tx.rate > 0 ? `<p style="text-align:right;margin:14px 0 0">Tax ${wo.customers.tax_exempt ? '(exempt)' : `${qf(tx.rate)}%`} ${money(tx.tax)}</p>` : ''}
     <p style="text-align:right;font-size:14pt;margin-top:6px"><b>${tx.rate > 0 ? 'Total' : 'Total before tax'} ${money(total + ltotal + tx.tax)}</b></p>`, `${woWord(wo)} ${wo.id}`);
+}
+
+/* ---------- My notes: private notes with typing, a sketch pad and photos ---------- */
+const PENS = [['#1C2127', 'Black'], ['#262B5C', 'Navy'], ['#C5090E', 'Red'], ['#1E7A46', 'Green'], ['#C98A00', 'Yellow']];
+const SW = 1000, SH = 660; // sketch coordinates; the pad scales to fit the screen
+function drawStroke(ctx, s, k) {
+  const p = s.p;
+  if (!p || p.length < 2) return;
+  ctx.save();
+  ctx.globalCompositeOperation = s.e ? 'destination-out' : 'source-over';
+  ctx.strokeStyle = ctx.fillStyle = s.c || '#1C2127';
+  ctx.lineWidth = s.w * k; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath();
+  if (p.length === 2) { ctx.arc(p[0] * k, p[1] * k, (s.w * k) / 2, 0, Math.PI * 2); ctx.fill(); ctx.restore(); return; }
+  ctx.moveTo(p[0] * k, p[1] * k);
+  for (let i = 2; i < p.length - 2; i += 2) ctx.quadraticCurveTo(p[i] * k, p[i + 1] * k, ((p[i] + p[i + 2]) / 2) * k, ((p[i + 1] + p[i + 3]) / 2) * k);
+  ctx.lineTo(p[p.length - 2] * k, p[p.length - 1] * k);
+  ctx.stroke();
+  ctx.restore();
+}
+function paintSketch(cv, strokes) {
+  const w = cv.clientWidth || cv.parentElement.clientWidth, h = Math.round(w * SH / SW), dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  for (const st of strokes) drawStroke(ctx, st, w / SW);
+  return ctx;
+}
+function sketchPad(box, strokes, onChange) {
+  box.innerHTML = `<div class="padbar"><span class="seg" id="pcol">${PENS.map(([c, n], i) => `<button type="button" class="swatch${i === 0 ? ' on' : ''}" data-c="${c}" aria-label="${n} pen" title="${n}"><i style="background:${c}"></i></button>`).join('')}<button type="button" data-c="erase" aria-label="Eraser" title="Eraser">${icon('eraser')}</button></span>
+      <span class="seg" id="psz"><button type="button" data-w="3" class="on">Fine</button><button type="button" data-w="7">Medium</button><button type="button" data-w="16">Marker</button></span>
+      <span class="grow"></span><button type="button" class="quiet" id="pundo">${icon('undo')}Undo</button><button type="button" class="quiet danger" id="pclear">Clear</button></div>
+    <div class="pad"><canvas aria-label="Sketch pad. Draw with a finger, a stylus or the mouse."></canvas></div>`;
+  const cv = $('canvas', box);
+  let ctx = null, k = 1, color = PENS[0][0], width = 3, erase = false, cur = null, penSeen = false;
+  const redraw = () => { ctx = paintSketch(cv, strokes); k = cv.clientWidth / SW; };
+  const pt = e => { const r = cv.getBoundingClientRect(); return [Math.round(((e.clientX - r.left) / k) * 10) / 10, Math.round(((e.clientY - r.top) / k) * 10) / 10]; };
+  const seg = (s, x1, y1, x2, y2) => {
+    ctx.save(); ctx.globalCompositeOperation = s.e ? 'destination-out' : 'source-over';
+    ctx.strokeStyle = s.c; ctx.lineWidth = s.w * k; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x1 * k, y1 * k); ctx.lineTo(x2 * k, y2 * k); ctx.stroke(); ctx.restore();
+  };
+  cv.onpointerdown = e => {
+    if (e.pointerType === 'pen') penSeen = true;
+    if (cur || (penSeen && e.pointerType === 'touch')) return; // ignore a resting hand while using a pencil
+    e.preventDefault();
+    try { cv.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
+    const s = { c: erase ? '#000' : color, w: erase ? Math.max(28, width * 3) : width, p: pt(e) };
+    if (erase) s.e = 1;
+    cur = { id: e.pointerId, s };
+    strokes.push(s);
+    drawStroke(ctx, s, k);
+  };
+  cv.onpointermove = e => {
+    if (!cur || e.pointerId !== cur.id) return;
+    e.preventDefault();
+    for (const ev of (e.getCoalescedEvents ? e.getCoalescedEvents() : [e])) {
+      const [x, y] = pt(ev), p = cur.s.p, lx = p[p.length - 2], ly = p[p.length - 1];
+      if (Math.hypot(x - lx, y - ly) < 1.5) continue;
+      p.push(x, y);
+      seg(cur.s, lx, ly, x, y);
+    }
+  };
+  const end = e => { if (!cur || e.pointerId !== cur.id) return; cur = null; redraw(); onChange(strokes); };
+  cv.onpointerup = cv.onpointercancel = end;
+  $$('#pcol button', box).forEach(b => { b.onclick = () => { $$('#pcol button', box).forEach(x => x.classList.toggle('on', x === b)); erase = b.dataset.c === 'erase'; if (!erase) color = b.dataset.c; }; });
+  $$('#psz button', box).forEach(b => { b.onclick = () => { $$('#psz button', box).forEach(x => x.classList.toggle('on', x === b)); width = Number(b.dataset.w); }; });
+  $('#pundo', box).onclick = () => { if (!strokes.length) return; strokes.pop(); redraw(); onChange(strokes); };
+  $('#pclear', box).onclick = guard(async () => { if (!strokes.length) return; if (!await confirmBox('Clear sketch', 'Erase the whole sketch?', 'Clear', true)) return; strokes.length = 0; redraw(); onChange(strokes); });
+  const onResize = () => { if (!box.isConnected) { window.removeEventListener('resize', onResize); return; } redraw(); };
+  window.addEventListener('resize', onResize);
+  redraw();
+}
+const noteEmpty = n => !n.title.trim() && !n.body.trim() && !(n.drawing || []).length && !(n.photos || []).length;
+async function addNotePhotos(note, files) {
+  const paths = [];
+  for (const f of files) {
+    const small = await shrinkPhoto(f);
+    const up = small || { blob: f, ext: (f.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg', type: f.type || 'image/jpeg' };
+    const path = `${state.me.id}/${note.id}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${up.ext}`;
+    const { error } = await sb.storage.from('notes').upload(path, up.blob, { contentType: up.type, upsert: false });
+    if (error) throw error;
+    paths.push(path);
+  }
+  note.photos = [...(note.photos || []), ...paths];
+  await q(sb.from('notes').update({ photos: note.photos }).eq('id', note.id));
+}
+async function viewNotes(_, token) {
+  const rows = await q(sb.from('notes').select('id, title, body, drawing, photos, pinned, updated_at').order('pinned', { ascending: false }).order('updated_at', { ascending: false }).limit(300));
+  if (!live(token)) return;
+  const stale = rows.filter(n => noteEmpty(n) && Date.now() - new Date(n.updated_at) > 120000);
+  if (stale.length) sb.from('notes').delete().in('id', stale.map(n => n.id)).then(() => {}, () => {});
+  const list = rows.filter(n => !stale.includes(n));
+  const firstPhotos = list.filter(n => !(n.drawing || []).length && (n.photos || []).length).map(n => n.photos[0]);
+  const urls = {};
+  if (firstPhotos.length) { const { data } = await sb.storage.from('notes').createSignedUrls(firstPhotos, 3600); for (const d of data || []) if (d.signedUrl) urls[d.path] = d.signedUrl; }
+  if (!live(token)) return;
+  const nameOf = n => n.title.trim() || n.body.trim().split('\n')[0].slice(0, 60) || ((n.drawing || []).length ? 'Sketch' : (n.photos || []).length ? 'Photo' : 'Untitled');
+  main.innerHTML = `${ph('My notes', 'Only you can see these. Type, sketch with a finger or pencil, or snap a picture.', `<label class="btn" for="nsnap">${icon('camera')}Snap a photo</label><input type="file" id="nsnap" accept="image/*" multiple hidden><button class="primary" id="nnew">${icon('plus')}New note</button>`)}
+    ${list.length > 6 ? `<input id="nq" data-search placeholder="Search your notes" autocomplete="off" aria-label="Search notes" style="margin:0 0 14px">` : ''}
+    <div class="notes-grid" id="ngrid">${list.length ? list.map(n => `<a class="ncard" href="#note-${n.id}" data-text="${esc((n.title + ' ' + n.body).toLowerCase())}">
+        <div class="nthumb">${(n.drawing || []).length ? `<canvas data-n="${n.id}"></canvas>` : (n.photos || []).length && urls[n.photos[0]] ? `<img src="${esc(urls[n.photos[0]])}" alt="">` : `<p>${esc((n.title.trim() ? n.body : n.body.trim().split('\n').slice(1).join('\n')).slice(0, 260))}</p>`}</div>
+        <div class="nmeta"><b>${n.pinned ? icon('pin') : ''}${esc(nameOf(n))}</b><span class="muted small">${esc(fmtWhen(n.updated_at))}${(n.photos || []).length ? `, ${n.photos.length} photo${n.photos.length === 1 ? '' : 's'}` : ''}</span></div></a>`).join('')
+      : `<div class="panel" style="grid-column:1/-1"><div class="empty">${icon('note')}<b>No notes yet</b>Jot down a measurement, sketch a bracket, or take a picture of a wiring diagram to look at later.</div></div>`}</div>`;
+  for (const cv of $$('canvas[data-n]', main)) paintSketch(cv, list.find(n => n.id === Number(cv.dataset.n)).drawing);
+  $('#nnew').onclick = guard(async () => { const n = await q(sb.from('notes').insert({}).select('id').single()); location.hash = 'note-' + n.id; });
+  $('#nsnap').onchange = guard(async e => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    if (!files.length) return;
+    const n = await q(sb.from('notes').insert({ title: `Photo ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` }).select('*').single());
+    toast('Saving the photo…');
+    await addNotePhotos(n, files);
+    location.hash = 'note-' + n.id;
+  });
+  const nq = $('#nq');
+  if (nq) nq.oninput = () => { const ws = words(nq.value.toLowerCase()); $$('.ncard', main).forEach(c => { c.hidden = !ws.every(w => c.dataset.text.includes(w)); }); };
+}
+async function viewNote(id, token) {
+  const n = await q(sb.from('notes').select('*').eq('id', id).maybeSingle());
+  if (!live(token)) return;
+  if (!n) { main.innerHTML = '<div class="panel"><div class="empty"><b>That note wasn’t found</b><a href="#notes">Back to my notes</a></div></div>'; return; }
+  main.innerHTML = `<div class="ph"><div style="flex:1 1 320px"><input class="ntitle" id="nt" value="${esc(n.title)}" placeholder="Title" aria-label="Title"><p class="sub" id="nsv">Only you can see this note.</p></div>
+      <div class="acts"><a class="btn" href="#notes">${icon('note')}All notes</a><button id="npin">${n.pinned ? `${icon('pinoff')}Unpin` : `${icon('pin')}Pin to top`}</button><button class="quiet danger" id="ndel">${icon('trash')}Delete</button></div></div>
+    <section class="panel"><textarea id="nb" class="nbody" placeholder="Type your note here">${esc(n.body)}</textarea></section>
+    <section class="panel"><div class="hd"><h2>Sketch</h2><span class="muted small">Draw with a finger, Apple Pencil or mouse</span></div><div class="bd" id="npad"></div></section>
+    <section class="panel"><div class="hd"><h2>Photos</h2><label class="btn quiet" for="nfile">${icon('camera2')}Take or add a photo</label><input type="file" id="nfile" accept="image/*" multiple hidden></div><div id="nphotos"></div></section>`;
+  const sv = $('#nsv');
+  const status = txt => { sv.textContent = txt; };
+  let timer = 0, pending = {};
+  const flush = async () => {
+    clearTimeout(timer);
+    const patch = pending; pending = {};
+    if (!Object.keys(patch).length) return;
+    try { await q(sb.from('notes').update(patch).eq('id', n.id)); if (sv.isConnected) status(`Saved ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}. Only you can see this note.`); }
+    catch (e) { pending = { ...patch, ...pending }; fail(e); }
+  };
+  const later = patch => { Object.assign(pending, patch); status('Saving…'); clearTimeout(timer); timer = setTimeout(flush, 700); };
+  window.addEventListener('pagehide', flush, { once: true });
+  $('#nt').oninput = e => { n.title = e.target.value; later({ title: n.title }); };
+  const nb = $('#nb');
+  const grow = () => { nb.style.height = 'auto'; nb.style.height = Math.max(160, nb.scrollHeight + 2) + 'px'; };
+  nb.oninput = () => { n.body = nb.value; grow(); later({ body: n.body }); };
+  grow();
+  sketchPad($('#npad'), n.drawing, strokes => later({ drawing: strokes }));
+  $('#npin').onclick = guard(async () => { await flush(); await q(sb.from('notes').update({ pinned: !n.pinned }).eq('id', n.id)); n.pinned = !n.pinned; $('#npin').innerHTML = n.pinned ? `${icon('pinoff')}Unpin` : `${icon('pin')}Pin to top`; ok(n.pinned ? 'Pinned to the top of your notes' : 'Unpinned'); });
+  $('#ndel').onclick = guard(async () => {
+    if (!noteEmpty(n) && !await confirmBox('Delete note', 'Delete this note, its sketch and its photos for good?', 'Delete', true)) return;
+    pending = {}; clearTimeout(timer);
+    if ((n.photos || []).length) await sb.storage.from('notes').remove(n.photos);
+    await q(sb.from('notes').delete().eq('id', n.id));
+    ok('Note deleted');
+    location.hash = 'notes';
+  });
+  const drawPhotos = async () => {
+    const box = $('#nphotos');
+    const urls = {};
+    if ((n.photos || []).length) { const { data } = await sb.storage.from('notes').createSignedUrls(n.photos, 3600); for (const d of data || []) if (d.signedUrl) urls[d.path] = d.signedUrl; }
+    if (!box.isConnected) return;
+    box.innerHTML = (n.photos || []).length ? `<div class="photos">${n.photos.map((p, i) => `<button class="ph-t" data-np="${i}" aria-label="Open photo ${i + 1}">${urls[p] ? `<img src="${esc(urls[p])}" alt="">` : ''}</button>`).join('')}</div>`
+      : '<p class="empty" style="padding:16px">No photos. On an iPad or phone, the button above opens the camera.</p>';
+    $$('[data-np]', box).forEach(b => {
+      b.onclick = () => {
+        const path = n.photos[+b.dataset.np], url = urls[path];
+        openDialog('Photo', `<div class="lightbox">${url ? `<img src="${esc(url)}" alt="">` : '<p class="muted">This photo couldn’t be loaded.</p>'}</div>
+          <div class="row" style="margin-top:12px">${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener">${icon('download')}Full size</a>` : ''}<button class="quiet danger" id="npdel">${icon('trash')}Delete photo</button></div>`, { wide: true });
+        $('#npdel', dlg).onclick = guard(async () => {
+          if (!await confirmBox('Delete photo', 'Delete this photo for good?', 'Delete', true)) return;
+          n.photos = n.photos.filter(x => x !== path);
+          await q(sb.from('notes').update({ photos: n.photos }).eq('id', n.id));
+          await sb.storage.from('notes').remove([path]);
+          ok('Photo deleted');
+          drawPhotos().catch(fail);
+        });
+      };
+    });
+  };
+  $('#nfile').onchange = guard(async e => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    if (!files.length) return;
+    status(`Uploading ${files.length} photo${files.length === 1 ? '' : 's'}…`);
+    await addNotePhotos(n, files);
+    status('Saved. Only you can see this note.');
+    await drawPhotos();
+  });
+  await drawPhotos();
+  if (noteEmpty(n) && finePointer()) $('#nt').focus();
 }
 
 /* ---------- Receiving: deliveries from vendors ---------- */
@@ -4735,7 +4924,7 @@ function printTestCheck() {
 }
 
 const ROUTES = { home: viewHome, time: viewTime, schedule: viewSchedule, scan: viewScan, inventory: viewInventory, item: viewItem, 'new-item': viewNewItem, workorders: viewWorkOrders, wo: viewWO, 'new-wo': viewNewWO, customers: viewCustomers, customer: viewCustomer, employees: viewEmployees, import: viewImport, account: viewAccount,
-  'new-est': (id, token) => viewNewWO(id, token, 'estimate'), needs: viewNeeds, receiving: viewReceiving, receive: viewReceive, sales: viewSales, jobs: viewJobs, job: viewJob, invoices: viewInvoices, invoice: viewInvoice, bills: viewBills, orders: viewOrders, po: viewPO, reports: viewReports };
+  'new-est': (id, token) => viewNewWO(id, token, 'estimate'), needs: viewNeeds, notes: viewNotes, note: viewNote, receiving: viewReceiving, receive: viewReceive, sales: viewSales, jobs: viewJobs, job: viewJob, invoices: viewInvoices, invoice: viewInvoice, bills: viewBills, orders: viewOrders, po: viewPO, reports: viewReports };
 
 /* ---------- start ---------- */
 sb.auth.onAuthStateChange(event => { if (event === 'SIGNED_OUT' && state.me) showLogin(); });
