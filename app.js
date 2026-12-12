@@ -596,10 +596,10 @@ async function loadLookups() {
 }
 const NAV = () => [
   ['home', 'Dashboard', 'dashboard'], ['schedule', 'Schedule', 'schedule'], ['workorders', 'Work orders', 'workorders'], ['needs', 'Needs done', 'needs'],
-  ...(isStaff() ? [['invoices', 'Invoices', 'invoices'], ['bills', 'Bills', 'bills'], ['orders', 'Parts orders', 'orders']] : []),
-  ['time', 'Time clock', 'clock'], ['inventory', 'Inventory', 'inventory'], ['scan', 'Scan', 'scan'], ['customers', 'Customers', 'customers'],
+  ...(isStaff() ? [['invoices', 'Invoices', 'invoices'], ['bills', 'Bills', 'bills'], ['orders', 'Parts orders', 'orders'], ['receiving', 'Receiving', 'receive']] : []),
+  ['time', 'Time clock', 'clock'], ['inventory', 'Inventory', 'inventory'], ['scan', 'Scan', 'scan'], ...(isStaff() ? [['customers', 'Customers', 'customers']] : []),
   null,
-  ...(isStaff() ? [['reports', 'Reports', 'reports']] : []),
+  ...(isStaff() ? [['sales', 'Sales', 'trend'], ['reports', 'Reports', 'reports']] : []),
   ...(isAdmin() ? [['employees', 'Employees', 'employees']] : []),
   ...(isStaff() ? [['import', 'Import', 'import']] : []),
   ['account', 'Account', 'account'],
@@ -619,8 +619,8 @@ function renderShell() {
 
 /* ---------- router ---------- */
 let routeToken = 0;
-const navGroup = n => ({ item: 'inventory', 'new-item': 'inventory', wo: 'workorders', 'new-wo': 'workorders', 'new-est': 'workorders', jobs: 'workorders', job: 'workorders', customer: 'customers', invoice: 'invoices', po: 'orders' }[n] || n);
-const STAFF_ONLY = ['import', 'new-item', 'invoices', 'invoice', 'bills', 'orders', 'po', 'reports', 'jobs', 'job'];
+const navGroup = n => ({ item: 'inventory', 'new-item': 'inventory', wo: 'workorders', 'new-wo': 'workorders', 'new-est': 'workorders', jobs: 'workorders', job: 'workorders', customer: 'customers', invoice: 'invoices', po: 'orders', receive: 'receiving' }[n] || n);
+const STAFF_ONLY = ['import', 'new-item', 'invoices', 'invoice', 'bills', 'orders', 'po', 'reports', 'jobs', 'job', 'customers', 'customer', 'receiving', 'receive', 'sales'];
 const live = t => t === routeToken;
 function dropChannel() { if (state.channel) { sb.removeChannel(state.channel); state.channel = null; } }
 async function route() {
@@ -1605,9 +1605,9 @@ async function viewWO(id, token) {
       : wo.status === 'invoiced' ? `<div class="notice">${staff ? 'Marked invoiced. Techs can no longer change this work order.' : 'Invoiced and locked. Ask the office to make changes.'}</div>` : ''}
     <div class="sheet"><div class="${cs ? 'one' : 'cols2'}">
       ${cs ? `<section class="panel"><div class="hd"><h2>Sold to</h2>${locked ? '' : `<button class="quiet" id="wcust">Change customer</button>`}<span class="saved" id="sv0"></span></div><div class="bd">
-        <p style="margin:0 0 12px"><a href="#customer-${wo.customers.id}"><b>${esc(wo.customers.name)}</b></a>${custAddr(wo.customers) ? `<br>${custAddr(wo.customers)}` : ''}${wo.customers.phone ? `<br>${esc(wo.customers.phone)}` : ''}${wo.customers.tax_exempt ? '<br><span class="tag">Tax exempt</span>' : ''}</p>
+        <p style="margin:0 0 12px">${staff ? `<a href="#customer-${wo.customers.id}"><b>${esc(wo.customers.name)}</b></a>` : `<b>${esc(wo.customers.name)}</b>`}${custAddr(wo.customers) ? `<br>${custAddr(wo.customers)}` : ''}${wo.customers.phone ? `<br>${esc(wo.customers.phone)}` : ''}${wo.customers.tax_exempt ? '<br><span class="tag">Tax exempt</span>' : ''}</p>
         <div class="grid2" data-sv="sv0"><div class="field" style="margin:0"><label for="e3">P.O. number</label><input id="e3" name="po_number" value="${esc(wo.po_number || '')}" ${dis} placeholder="If they gave one"></div></div></div></section>` : `
-      <section class="panel"><div class="hd"><h2><a href="#customer-${wo.customers.id}">${esc(wo.customers.name)}</a></h2><span class="saved" id="sv0"></span></div><div class="bd"><dl class="facts">
+      <section class="panel"><div class="hd"><h2>${staff ? `<a href="#customer-${wo.customers.id}">${esc(wo.customers.name)}</a>` : esc(wo.customers.name)}</h2><span class="saved" id="sv0"></span></div><div class="bd"><dl class="facts">
         ${wo.customers.phone ? `<dt>Phone</dt><dd>${esc(wo.customers.phone)}</dd>` : ''}${wo.customers.terms ? `<dt>Terms</dt><dd>${esc(wo.customers.terms)}</dd>` : ''}${wo.customers.tax_exempt ? '<dt>Tax</dt><dd>Exempt</dd>' : ''}
         <dt>Unit</dt><dd>${esc(unitLabel(wo.units) || 'None')}</dd>${wo.units?.vin ? `<dt>VIN</dt><dd>${esc(wo.units.vin)}</dd>` : ''}</dl>
         <div class="grid3" style="margin-top:14px" data-sv="sv0"><div class="field"><label for="e3">PO number</label><input id="e3" name="po_number" value="${esc(wo.po_number || '')}" ${dis}></div>
@@ -1879,6 +1879,194 @@ function printWO(wo, parts, labor = []) {
     <tr><td colspan="3" class="r"><b>Labor</b></td><td class="r"><b>${money(ltotal)}</b></td></tr></tbody></table>` : ''}
     ${tx.rate > 0 ? `<p style="text-align:right;margin:14px 0 0">Tax ${wo.customers.tax_exempt ? '(exempt)' : `${qf(tx.rate)}%`} ${money(tx.tax)}</p>` : ''}
     <p style="text-align:right;font-size:14pt;margin-top:6px"><b>${tx.rate > 0 ? 'Total' : 'Total before tax'} ${money(total + ltotal + tx.tax)}</b></p>`, `${woWord(wo)} ${wo.id}`);
+}
+
+/* ---------- Receiving: deliveries from vendors ---------- */
+async function viewReceiving(_, token) {
+  const f = { vendor: '', ...store.get('recvFilter', {}) };
+  let qb = sb.from('receipts').select('*, vendors(name), receipt_lines(qty, unit_cost)').order('received_on', { ascending: false }).order('id', { ascending: false }).limit(200);
+  if (f.vendor) qb = qb.eq('vendor_id', Number(f.vendor));
+  const rows = await q(qb);
+  if (!live(token)) return;
+  const draft = store.get('recvDraft', null);
+  const cost = r => r.receipt_lines.reduce((a, l) => a + r2(Number(l.qty) * Number(l.unit_cost || 0)), 0);
+  main.innerHTML = `${ph('Receiving', 'Parts that came in, and the vendor they came from.', `<a class="btn primary" href="#receive">${icon('receive')}Receive parts</a>`)}
+    ${draft?.lines?.length ? `<div class="notice info">${icon('receive')}<span>${draft.lines.length} part${draft.lines.length === 1 ? '' : 's'} scanned${draft.vendor ? ` from ${esc(draft.vendor)}` : ''} but not saved yet.</span><span class="acts"><a class="btn mini primary" href="#receive">Keep going</a></span></div>` : ''}
+    <section class="panel"><div class="hd"><h2>Deliveries</h2><select id="rvf" style="width:auto" aria-label="Vendor"><option value="">Every vendor</option>${state.vendors.map(v => `<option value="${v.id}" ${String(v.id) === String(f.vendor) ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></div>
+      ${rows.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Received</th><th>Vendor</th><th>Invoice or packing slip</th><th class="num">Parts</th><th class="num">Pieces</th><th class="num">Cost</th><th>Received by</th></tr></thead><tbody>
+        ${rows.map(r => `<tr class="click" data-r="${r.id}"><td class="nowrap">${esc(fmtDate(r.received_on))}</td><td><b>${esc(r.vendors?.name || '')}</b></td><td>${esc(r.vendor_ref || '')}${r.bill_id ? ' <span class="tag">In bills</span>' : ''}</td>
+          <td class="num">${r.receipt_lines.length}</td><td class="num">${qf(r.receipt_lines.reduce((a, l) => a + Number(l.qty), 0))}</td><td class="num">${money(cost(r))}</td><td>${esc(personName(r.created_by))}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="empty">${icon('receive')}<b>${f.vendor ? 'Nothing received from this vendor yet' : 'Nothing received yet'}</b>When a delivery comes in, choose Receive parts and scan each box. Stock goes up when you save.</div>`}</section>`;
+  $('#rvf').onchange = e => { store.set('recvFilter', { vendor: e.target.value }); route(); };
+  $$('tr[data-r]').forEach(tr => { tr.onclick = guard(() => receiptDialog(Number(tr.dataset.r))); });
+}
+async function receiptDialog(id) {
+  const r = await q(sb.from('receipts').select('*, vendors(name), receipt_lines(*)').eq('id', id).single());
+  const lines = r.receipt_lines.sort((a, b) => a.id - b.id);
+  const total = lines.reduce((a, l) => a + r2(Number(l.qty) * Number(l.unit_cost || 0)), 0);
+  openDialog(`From ${r.vendors?.name || 'vendor'}, ${fmtDate(r.received_on)}`, `${r.vendor_ref ? `<p style="margin-top:0">Invoice or packing slip <b>${esc(r.vendor_ref)}</b>${r.bill_id ? '. Entered in Bills.' : ''}</p>` : ''}
+    <div class="scroll"><table class="stack"><thead><tr><th>Part</th><th class="num">Qty</th><th class="num">Cost each</th><th class="num">Total</th><th>On order</th></tr></thead><tbody>
+      ${lines.map(l => `<tr><td>${l.item_id ? `<a href="#item-${l.item_id}"><b>${esc(l.part_number || '')}</b></a>` : `<b>${esc(l.part_number || '')}</b> <span class="tag">Not stocked</span>`} <span class="muted">${esc(l.description || '')}</span></td><td class="num">${qf(l.qty)}</td><td class="num">${l.unit_cost === null ? '' : money(l.unit_cost)}</td><td class="num">${money(Number(l.qty) * Number(l.unit_cost || 0))}</td><td>${(l.po_ids || []).map(p => `<a href="#po-${p}">PO #${p}</a>`).join(', ')}</td></tr>`).join('')}
+      <tr class="sumrow"><td><b>Total</b></td><td class="num"><b>${qf(lines.reduce((a, l) => a + Number(l.qty), 0))}</b></td><td></td><td class="num"><b>${money(total)}</b></td><td></td></tr></tbody></table></div>
+    ${r.notes ? `<p style="margin:12px 0 0">${esc(r.notes)}</p>` : ''}<p class="muted small" style="margin:10px 0 0">Received by ${esc(personName(r.created_by) || 'someone')}, ${esc(fmtWhen(r.created_at))}.</p>`, { wide: true });
+  $$('a', dlg).forEach(a => { a.addEventListener('click', () => closeDialog()); });
+}
+async function viewReceive(_, token) {
+  const blankDraft = () => ({ vendor: '', date: todayStr(), ref: '', notes: '', bill: true, lines: [] });
+  let d = { ...blankDraft(), ...store.get('recvDraft', {}) };
+  if (!Array.isArray(d.lines)) d.lines = [];
+  let onOrder = {};
+  const save = () => store.set('recvDraft', d);
+  if (!live(token)) return;
+  main.innerHTML = `${ph('Receive parts', 'Scan each box or type its part number. Stock goes up when you save.', `<a class="btn" href="#receiving">Deliveries</a>`)}
+    <div class="sheet">
+      <section class="panel"><div class="hd"><h2>Delivery</h2></div><div class="bd">${vendorList()}<div class="grid3">
+        <div class="field"><label for="rv1">Vendor</label><input id="rv1" list="vendors" value="${esc(d.vendor)}" placeholder="Who it came from" autocomplete="off"></div>
+        <div class="field"><label for="rv2">Date received</label><input id="rv2" type="date" value="${esc(d.date)}"></div>
+        <div class="field"><label for="rv3">Vendor’s invoice or packing slip</label><input id="rv3" value="${esc(d.ref)}" placeholder="Number on their paperwork" autocomplete="off"></div></div>
+        <div id="rvorder"></div></div></section>
+      <section class="panel"><div class="hd"><h2>What came in</h2><button class="quiet" id="rvsearch">${icon('search')}Search parts</button><button class="quiet" id="rvns">${icon('plus')}Not in inventory</button></div>
+        <div class="bd" style="padding-bottom:14px"><form id="rvf" class="scanbox"><input id="rvc" placeholder="Scan a barcode or type a part number" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" aria-label="Barcode or part number"><button class="primary">Add</button><button type="button" id="rvcam">${icon('camera')}Camera</button></form></div>
+        <div id="rvlines"></div></section>
+      <section class="panel"><div class="bd" id="rvfoot"></div></section></div>`;
+  const vendorObj = () => state.vendors.find(v => v.name.toLowerCase() === d.vendor.trim().toLowerCase()) || null;
+  const loadOrders = async () => {
+    onOrder = {};
+    const v = vendorObj(), box = $('#rvorder');
+    if (!v) { box.innerHTML = ''; return; }
+    const pos = await q(sb.from('purchase_orders').select('id, po_lines(id, item_id, part_number, description, qty, qty_received, unit_cost)').eq('vendor_id', v.id).eq('status', 'ordered'));
+    const open = pos.flatMap(p => p.po_lines.filter(l => l.item_id && Number(l.qty_received) < Number(l.qty)).map(l => ({ ...l, po_id: p.id })));
+    for (const l of open) { const o = onOrder[l.item_id] = onOrder[l.item_id] || { qty: 0, pos: [], cost: l.unit_cost, part_number: l.part_number, description: l.description }; o.qty += Number(l.qty) - Number(l.qty_received); if (!o.pos.includes(l.po_id)) o.pos.push(l.po_id); }
+    const n = Object.keys(onOrder).length;
+    box.innerHTML = n ? `<div class="notice info" style="margin:0">${icon('orders')}<span>${n} part${n === 1 ? ' is' : 's are'} on order from ${esc(v.name)} (${pos.map(p => `PO #${p.id}`).join(', ')}). Scanned parts get checked off those orders.</span><span class="acts"><button class="mini" id="rvfill" type="button">Add everything on order</button></span></div>` : '';
+    const fill = $('#rvfill');
+    if (fill) fill.onclick = guard(async () => {
+      const ids = Object.keys(onOrder).map(Number).filter(id => !d.lines.some(l => l.item_id === id));
+      if (!ids.length) { toast('Everything on order is already on the list'); return; }
+      const items = await q(sb.from('items').select('id, part_number, description, qty_on_hand').in('id', ids));
+      for (const it of items) d.lines.push({ item_id: it.id, part_number: it.part_number, description: it.description, on_hand: Number(it.qty_on_hand), qty: onOrder[it.id].qty, unit_cost: onOrder[it.id].cost });
+      save(); draw();
+    });
+    draw();
+  };
+  const addItem = async (it, qty = 1) => {
+    const ex = d.lines.find(l => l.item_id === it.id);
+    if (ex) { ex.qty = r2(Number(ex.qty) + qty); ok(`${it.part_number}: ${qf(ex.qty)}`); }
+    else {
+      const c = await q(sb.from('item_costs').select('cost').eq('item_id', it.id).maybeSingle());
+      d.lines.push({ item_id: it.id, part_number: it.part_number, description: it.description || '', on_hand: Number(it.qty_on_hand ?? 0), qty, unit_cost: onOrder[it.id]?.cost ?? c?.cost ?? null });
+      ok(`Added ${it.part_number}`);
+    }
+    save(); draw();
+  };
+  const notStocked = (pre = {}) => {
+    openDialog('Not in inventory', `<form id="rnf"><p class="muted" style="margin-top:0">For something you don’t keep in stock, like shop supplies. To stock it, add it as a new part instead.</p>
+      <div class="grid2"><div class="field"><label for="rn1">Part number</label><input id="rn1" name="part_number" value="${esc(pre.part_number || '')}"></div><div class="field"><label for="rn2">Description</label><input id="rn2" name="description" required></div>
+      <div class="field"><label for="rn3">Quantity</label><input id="rn3" name="qty" inputmode="decimal" value="1" required></div><div class="field"><label for="rn4">Cost each</label><input id="rn4" name="cost" inputmode="decimal"></div></div>
+      <button class="primary">Add to delivery</button></form>`);
+    $('#rnf', dlg).onsubmit = e => {
+      e.preventDefault();
+      const v = fd(e.target), qn = num(v.qty);
+      if (!(qn > 0)) { toast('Enter a quantity', 'err'); return; }
+      d.lines.push({ item_id: null, part_number: blank(v.part_number), description: v.description, qty: qn, unit_cost: num(v.cost) });
+      save(); closeDialog(); draw();
+    };
+  };
+  const newPart = code => {
+    const looksLikeBarcode = /^\d{8,14}$/.test(code);
+    const chart = matrix().length > 0;
+    openDialog('Add a new part', `<form id="rpf2"><div class="grid2">
+      <div class="field"><label for="np1">Part number</label><input id="np1" name="part_number" required value="${looksLikeBarcode ? '' : esc(code)}" autocapitalize="characters"></div>
+      <div class="field"><label for="np2">Description</label><input id="np2" name="description"></div>
+      <div class="field"><label for="np3">Cost each</label><input id="np3" name="cost" inputmode="decimal"></div>
+      <div class="field"><label for="np4">Retail</label><input id="np4" name="retail" inputmode="decimal" placeholder="${chart ? 'From the markup chart' : ''}"></div>
+      ${looksLikeBarcode ? `<div class="field"><label for="np5">Factory barcode</label><input id="np5" name="barcode" value="${esc(code)}"></div>` : ''}</div>
+      <button class="primary">Add part and receive it</button></form>`);
+    const cost = $('#np3', dlg), ret = $('#np4', dlg);
+    cost.oninput = () => { if (chart && !ret.dataset.touched) { const pr = chartPrice(num(cost.value)); ret.value = pr === null ? '' : pr.toFixed(2); } };
+    ret.oninput = () => { ret.dataset.touched = '1'; };
+    $('#rpf2', dlg).onsubmit = async e => {
+      e.preventDefault();
+      const v = fd(e.target), c = num(v.cost), rt = num(v.retail) ?? (chart ? chartPrice(c) : null) ?? 0;
+      await busy(e.submitter, async () => {
+        const it = await q(sb.from('items').insert({ part_number: v.part_number.trim(), description: v.description || '', retail: r2(rt), vendor_id: vendorObj()?.id ?? null, auto_price: chart && num(v.retail) === null }).select('*').single());
+        if (c !== null) await q(sb.from('item_costs').upsert({ item_id: it.id, cost: c }));
+        if (blank(v.barcode)) { try { await q(sb.from('item_barcodes').insert({ barcode: v.barcode.trim(), item_id: it.id, kind: 'factory' })); } catch (err) { fail(err); } }
+        closeDialog();
+        d.lines.push({ item_id: it.id, part_number: it.part_number, description: it.description, on_hand: 0, qty: 1, unit_cost: c });
+        save(); draw(); ok(`${it.part_number} added to inventory`);
+      });
+    };
+  };
+  const addCode = async code => {
+    if (!code) return;
+    const items = await q(sb.rpc('find_item', { p_code: code }));
+    if (items.length === 1) return addItem(items[0]);
+    if (items.length > 1) { const it = await chooseItem(items); if (it) await addItem(it); return; }
+    openDialog(`Nothing has the code ${code}`, `<p class="muted" style="margin-top:0">Link it to a part you already have and it scans from now on, or add it.</p>
+      <div class="row"><button class="primary" id="mlink">Link to a part</button><button id="mnew">Add as a new part</button><button id="mns">Not in inventory</button></div>`);
+    $('#mlink', dlg).onclick = guard(async () => {
+      const it = await pickItem(`Link ${code} to a part`);
+      if (!it) return;
+      await q(sb.from('item_barcodes').insert({ barcode: code, item_id: it.id, kind: 'factory' }));
+      ok(`Barcode linked to ${it.part_number}`);
+      await addItem(it);
+    });
+    $('#mnew', dlg).onclick = () => newPart(code);
+    $('#mns', dlg).onclick = () => notStocked({ part_number: /^\d{8,14}$/.test(code) ? '' : code });
+  };
+  const draw = () => {
+    const box = $('#rvlines');
+    const pieces = d.lines.reduce((a, l) => a + Number(l.qty || 0), 0), total = d.lines.reduce((a, l) => a + r2(Number(l.qty || 0) * Number(l.unit_cost || 0)), 0);
+    box.innerHTML = d.lines.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Part</th><th class="num">On hand</th><th class="num">On order</th><th>Qty</th><th class="num">Cost each</th><th class="num">Total</th><th></th></tr></thead><tbody>
+      ${d.lines.map((l, i) => { const o = l.item_id ? onOrder[l.item_id] : null; return `<tr><td><b>${esc(l.part_number || '')}</b>${l.item_id ? '' : ' <span class="tag">Not stocked</span>'}<div class="muted small">${esc(l.description || '')}</div></td>
+        <td class="num">${l.item_id ? qf(l.on_hand ?? 0) : ''}</td><td class="num">${o ? `${qf(o.qty)} <span class="muted small">PO #${o.pos.join(', #')}</span>` : ''}</td>
+        <td><span class="qty"><button type="button" data-dec="${i}" aria-label="One less">−</button><input data-q="${i}" value="${qf(l.qty)}" inputmode="decimal" aria-label="Quantity"><button type="button" data-inc="${i}" aria-label="One more">+</button></span></td>
+        <td class="num"><input data-c="${i}" value="${l.unit_cost === null || l.unit_cost === undefined ? '' : Number(l.unit_cost).toFixed(2)}" inputmode="decimal" style="width:100px;text-align:right" aria-label="Cost each" placeholder="0.00"></td>
+        <td class="num">${money(Number(l.qty || 0) * Number(l.unit_cost || 0))}</td><td class="num"><button type="button" class="quiet danger icon-only" data-rm="${i}" aria-label="Remove">${icon('trash')}</button></td></tr>`; }).join('')}</tbody></table></div>`
+      : `<p class="empty">Nothing yet. Scan the first box or type its part number above.</p>`;
+    const ref = d.ref.trim();
+    $('#rvfoot').innerHTML = `<div class="rvsum"><span><b>${d.lines.length}</b> part${d.lines.length === 1 ? '' : 's'}, <b>${qf(pieces)}</b> piece${pieces === 1 ? '' : 's'}</span><span>Cost <b>${money(total)}</b></span></div>
+      <label class="check"><input type="checkbox" id="rvbill" ${d.bill ? 'checked' : ''} ${ref ? '' : 'disabled'}>${ref ? `Put this in Bills as ${esc(d.vendor || 'the vendor')}’s invoice ${esc(ref)} for ${money(total)}` : 'Enter the vendor’s invoice number above to put this in Bills'}</label>
+      <div class="field" style="margin:8px 0 14px"><label for="rv4">Notes</label><input id="rv4" value="${esc(d.notes)}" placeholder="Backordered items, damage, anything to remember"></div>
+      <div class="row"><button class="primary" id="rvsave" ${d.lines.length ? '' : 'disabled'}>${icon('check')}Save and add to stock</button>${d.lines.length ? '<button class="quiet danger" id="rvclear" type="button">Start over</button>' : ''}</div>`;
+    const setQ = (i, n) => { if (!(n > 0)) { toast('Quantity has to be more than zero. Use the trash can to remove a line.', 'err'); draw(); return; } d.lines[i].qty = r2(n); save(); draw(); };
+    $$('[data-inc]', box).forEach(b => { b.onclick = () => setQ(+b.dataset.inc, Number(d.lines[+b.dataset.inc].qty) + 1); });
+    $$('[data-dec]', box).forEach(b => { b.onclick = () => setQ(+b.dataset.dec, Number(d.lines[+b.dataset.dec].qty) - 1); });
+    $$('[data-q]', box).forEach(inp => { inp.onchange = () => setQ(+inp.dataset.q, num(inp.value)); });
+    $$('[data-c]', box).forEach(inp => { inp.onchange = () => { const n = num(inp.value); d.lines[+inp.dataset.c].unit_cost = n === null || n < 0 ? null : r2(n); save(); draw(); }; });
+    $$('[data-rm]', box).forEach(b => { b.onclick = () => { d.lines.splice(+b.dataset.rm, 1); save(); draw(); }; });
+    $('#rvbill').onchange = e => { d.bill = e.target.checked; save(); };
+    $('#rv4').onchange = e => { d.notes = e.target.value; save(); };
+    const clr = $('#rvclear');
+    if (clr) clr.onclick = guard(async () => { if (!await confirmBox('Start over', 'Clear everything scanned on this delivery?', 'Clear', true)) return; d = blankDraft(); save(); route(); });
+    $('#rvsave').onclick = guard(async () => {
+      if (!d.vendor.trim()) { toast('Enter the vendor these came from', 'err'); $('#rv1').focus(); return; }
+      const btn = $('#rvsave');
+      await busy(btn, async () => {
+        const vid = await vendorIdFor(d.vendor);
+        const lines = d.lines.map(l => l.item_id ? { item_id: l.item_id, qty: Number(l.qty), unit_cost: l.unit_cost ?? null } : { part_number: l.part_number, description: l.description, qty: Number(l.qty), unit_cost: l.unit_cost ?? null });
+        await q(sb.rpc('receive_shipment', { p_vendor_id: vid, p_received_on: d.date || todayStr(), p_vendor_ref: blank(d.ref), p_notes: blank(d.notes), p_lines: lines, p_make_bill: !!(d.bill && d.ref.trim()) }));
+        const n = d.lines.length, vname = d.vendor;
+        d = blankDraft(); save();
+        ok(`Received ${n} part${n === 1 ? '' : 's'} from ${vname}. Stock is updated.`);
+        location.hash = 'receiving';
+      });
+    });
+  };
+  const v1 = $('#rv1');
+  v1.onchange = () => { d.vendor = v1.value.trim(); save(); loadOrders().catch(fail); };
+  $('#rv2').onchange = e => { d.date = e.target.value; save(); };
+  $('#rv3').oninput = e => { d.ref = e.target.value; save(); };
+  $('#rv3').onchange = () => draw();
+  $('#rvf').onsubmit = e => { e.preventDefault(); const c = $('#rvc').value.trim(); $('#rvc').value = ''; addCode(c).catch(fail); };
+  $('#rvcam').onclick = async () => addCode(await cameraScan()).catch(fail);
+  $('#rvsearch').onclick = guard(async () => { const it = await pickItem('Add a part to this delivery'); if (it) await addItem(it); });
+  $('#rvns').onclick = () => notStocked();
+  state.scanHandler = code => addCode(code).catch(fail);
+  draw();
+  await loadOrders();
+  if (finePointer()) (d.vendor ? $('#rvc') : v1).focus();
 }
 
 /* ---------- Saved jobs (parts and labor added in one tap) ---------- */
@@ -4096,6 +4284,116 @@ async function accountantFiles(from, to, ms, COLS) {
   ];
 }
 
+/* ---------- Sales: quarter by quarter, and what's selling ---------- */
+const qLabel = qs => `Q${Math.floor((Number(qs.slice(5, 7)) - 1) / 3) + 1} ${qs.slice(0, 4)}`;
+const qEnd = qs => addDays(addMonths(qs, 3), -1);
+const daysBetween = (a, b) => Math.round((pdate(b) - pdate(a)) / 864e5);
+function change(now, then) {
+  now = Number(now) || 0; then = Number(then) || 0;
+  if (!then) return now ? '<span class="chg up">New</span>' : '';
+  const p = (now - then) / Math.abs(then) * 100;
+  if (Math.abs(p) < 0.5) return '<span class="chg">Same</span>';
+  return `<span class="chg ${p > 0 ? 'up' : 'dn'}">${p > 0 ? '+' : '−'}${Math.abs(p) >= 100 ? qf(Math.round(Math.abs(p))) : Math.abs(p).toFixed(1)}%</span>`;
+}
+async function viewSales(_, token) {
+  const t = todayStr(), cur = qStart(t);
+  const quarters = Array.from({ length: 8 }, (_, i) => addMonths(cur, -3 * (7 - i)));
+  let sel = store.get('salesQ', cur);
+  if (!quarters.includes(sel)) sel = cur;
+  let cmp = store.get('salesCmp', 'prev');
+  if (!['prev', 'year'].includes(cmp)) cmp = 'prev';
+  const from = sel, to = qEnd(sel) < t ? qEnd(sel) : t, partial = to < qEnd(sel);
+  const cFrom = addMonths(sel, cmp === 'prev' ? -3 : -12);
+  const cTo = partial ? addDays(cFrom, daysBetween(from, to)) : qEnd(cFrom);
+  const [qs, items, itemsC, custs, custsC] = await Promise.all([
+    q(sb.rpc('report_quarters', { p_from: quarters[0], p_to: t })),
+    q(sb.rpc('report_items', { p_from: from, p_to: to })), q(sb.rpc('report_items', { p_from: cFrom, p_to: cTo })),
+    q(sb.rpc('report_customers', { p_from: from, p_to: to })), q(sb.rpc('report_customers', { p_from: cFrom, p_to: cTo })),
+  ]);
+  if (!live(token)) return;
+  // comparison totals use the same number of days when this quarter isn't over yet
+  const cq = partial ? null : qs.find(r => r.quarter === cFrom);
+  const sum = (rows, k) => rows.reduce((a, r) => a + Number(r[k] || 0), 0);
+  const Q = qs.find(r => r.quarter === sel) || {};
+  const now = { sales: Number(Q.parts || 0) + Number(Q.labor || 0), parts: Number(Q.parts || 0), labor: Number(Q.labor || 0), invoices: Number(Q.invoices || 0), cost: Number(Q.parts_cost || 0) };
+  const then = cq ? { sales: Number(cq.parts) + Number(cq.labor), parts: Number(cq.parts), labor: Number(cq.labor), invoices: Number(cq.invoices), cost: Number(cq.parts_cost) }
+    : { parts: sum(itemsC, 'revenue'), cost: sum(itemsC, 'cost'), invoices: sum(custsC, 'invoices'), sales: sum(custsC, 'sales') };
+  then.labor = then.labor ?? Math.max(0, then.sales - then.parts);
+  const avg = x => x.invoices ? x.sales / x.invoices : 0;
+  const cmpName = `${qLabel(cFrom)}${partial ? `, first ${daysBetween(from, to) + 1} days` : ''}`;
+  const byKey = rows => Object.fromEntries(rows.map(r => [r.item_id ? 'i' + r.item_id : 'p' + r.part_number, r]));
+  const prevI = byKey(itemsC), curI = byKey(items);
+  const movers = [...new Set([...Object.keys(curI), ...Object.keys(prevI)])].map(k => {
+    const a = curI[k], b = prevI[k];
+    return { k, part_number: (a || b).part_number, description: (a || b).description, now: Number(a?.revenue || 0), then: Number(b?.revenue || 0), qNow: Number(a?.qty || 0), qThen: Number(b?.qty || 0) };
+  }).map(m => ({ ...m, diff: m.now - m.then }));
+  const up = movers.filter(m => m.diff > 0.004).sort((a, b) => b.diff - a.diff).slice(0, 8);
+  const dn = movers.filter(m => m.diff < -0.004).sort((a, b) => a.diff - b.diff).slice(0, 8);
+  const cats = {}, catsC = {};
+  for (const r of items) cats[r.category || 'No category'] = (cats[r.category || 'No category'] || 0) + Number(r.revenue);
+  for (const r of itemsC) catsC[r.category || 'No category'] = (catsC[r.category || 'No category'] || 0) + Number(r.revenue);
+  const catRows = Object.entries(cats).sort((a, b) => b[1] - a[1]);
+  const catMax = catRows.length ? catRows[0][1] : 0;
+  const prevC = Object.fromEntries(custsC.map(c => [c.customer_id, c]));
+  let sortBy = store.get('salesSort', 'revenue');
+  const chartQs = quarters.map(qq => { const r = qs.find(x => x.quarter === qq); return { quarter: qq, sales: r ? Number(r.parts) + Number(r.labor) : 0, parts: r ? Number(r.parts) : 0, labor: r ? Number(r.labor) : 0, invoices: r ? Number(r.invoices) : 0 }; });
+  const max = Math.max(...chartQs.map(x => x.sales)), { top, step } = niceScale(max);
+  main.innerHTML = `${ph('Sales', `${esc(qLabel(sel))}${partial ? ' so far' : ''}, ${esc(fmtDay(from, { month: 'short', day: 'numeric' }))} to ${esc(fmtDay(to, { month: 'short', day: 'numeric', year: 'numeric' }))}. Compared with ${esc(cmpName)}.`)}
+    <div class="row" style="margin:0 0 16px"><span class="seg" id="sqs">${quarters.slice().reverse().map(qq => `<button data-q="${qq}" class="${qq === sel ? 'on' : ''}">${qLabel(qq)}</button>`).join('')}</span>
+      <span class="seg" id="scmp"><button data-c="prev" class="${cmp === 'prev' ? 'on' : ''}">vs quarter before</button><button data-c="year" class="${cmp === 'year' ? 'on' : ''}">vs same quarter last year</button></span></div>
+    <div class="kv kvc"><div><span>Sales before tax</span><b>${money(now.sales)}</b>${change(now.sales, then.sales)}</div><div><span>Parts</span><b>${money(now.parts)}</b>${change(now.parts, then.parts)}</div>
+      <div><span>Labor</span><b>${money(now.labor)}</b>${change(now.labor, then.labor)}</div><div><span>Parts profit</span><b>${money(now.parts - now.cost)}</b>${change(now.parts - now.cost, then.parts - then.cost)}</div>
+      <div><span>Invoices</span><b>${qf(now.invoices)}</b>${change(now.invoices, then.invoices)}</div><div><span>Average sale</span><b>${money(avg(now))}</b>${change(avg(now), avg(then))}</div></div>
+    <section class="panel"><div class="hd"><h2>Sales by quarter</h2><span class="muted small">Before tax. Tap a bar to see that quarter.</span></div>
+      <div class="chart qchart" role="img" aria-label="Sales by quarter for the last two years"><div class="plot">${[1, 2, 3, 4].map(i => `<div class="grid" style="bottom:${i * 25}%"><span>${axisMoney(step * i, top)}</span></div>`).join('')}<div class="grid" style="bottom:0;border:0"><span>$0</span></div>
+        ${chartQs.map((c, i) => `<button class="col${c.quarter === sel ? ' sel' : ''}" data-q="${c.quarter}" data-i="${i}" aria-label="${qLabel(c.quarter)}: ${money(c.sales)}">${c.sales > 0 ? `<em>${axisMoney(c.sales, top)}</em>` : ''}<i style="height:${max ? (c.sales / top) * 100 : 0}%"></i></button>`).join('')}</div>
+        <div class="xl">${chartQs.map(c => `<span>${qLabel(c.quarter)}${c.quarter === cur ? ' so far' : ''}</span>`).join('')}</div></div></section>
+    <section class="panel" id="sbest"></section>
+    <div class="cols2">
+      <section class="panel"><div class="hd"><h2>${icon('trend')}Selling more</h2><span class="muted small">Biggest gains vs ${esc(qLabel(cFrom))}</span></div>${moverTable(up)}</section>
+      <section class="panel"><div class="hd"><h2>${icon('down')}Selling less</h2><span class="muted small">Biggest drops vs ${esc(qLabel(cFrom))}</span></div>${moverTable(dn)}</section></div>
+    <div class="cols2">
+      <section class="panel"><div class="hd"><h2>Parts sales by category</h2></div>${catRows.length ? `<table class="stack"><thead><tr><th>Category</th><th class="num">Sales</th><th class="sharecol">Share</th><th class="num">Change</th></tr></thead><tbody>
+        ${catRows.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${money(v)}</td><td class="sharecol"><span class="share"><i style="width:${catMax ? v / catMax * 100 : 0}%"></i></span></td><td class="num">${change(v, catsC[k])}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">No parts sold in this quarter.</p>'}</section>
+      <section class="panel"><div class="hd"><h2>Top customers</h2></div>${custs.length ? `<table class="stack"><thead><tr><th>Customer</th><th class="num">Invoices</th><th class="num">Sales</th><th class="num">Change</th></tr></thead><tbody>
+        ${custs.slice(0, 12).map(c => `<tr class="click" data-cust="${c.customer_id}"><td><b>${esc(c.name)}</b></td><td class="num">${qf(c.invoices)}</td><td class="num">${money(c.sales)}</td><td class="num">${change(c.sales, prevC[c.customer_id]?.sales)}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">No sales in this quarter.</p>'}</section></div>`;
+  const drawBest = () => {
+    const box = $('#sbest');
+    const key = { revenue: r => Number(r.revenue), qty: r => Number(r.qty), profit: r => Number(r.revenue) - Number(r.cost) }[sortBy];
+    const list = [...items].sort((a, b) => key(b) - key(a));
+    box.innerHTML = `<div class="hd"><h2>Best sellers</h2><span class="seg" id="ssort">${[['revenue', 'Most sales'], ['qty', 'Most sold'], ['profit', 'Most profit']].map(([k, v]) => `<button data-s="${k}" class="${k === sortBy ? 'on' : ''}">${v}</button>`).join('')}</span><button class="quiet" id="scsv">${icon('download')}CSV</button></div>
+      ${list.length ? `<div class="scroll"><table class="stack"><thead><tr><th class="num">#</th><th>Part</th><th>Category</th><th class="num">Qty sold</th><th class="num">Sales</th><th class="num">Profit</th><th class="num">Margin</th><th class="num">Sales vs ${esc(qLabel(cFrom))}</th></tr></thead><tbody>
+        ${list.slice(0, 30).map((r, i) => { const pr = Number(r.revenue) - Number(r.cost), pv = prevI[r.item_id ? 'i' + r.item_id : 'p' + r.part_number]; return `<tr${r.item_id ? ` class="click" data-item="${r.item_id}"` : ''}><td class="num muted">${i + 1}</td><td><b>${esc(r.part_number || 'Non-stock')}</b> <span class="muted">${esc(r.description || '')}</span>${Number(r.missing_cost) ? ' <span class="tag warn-tag">No cost</span>' : ''}</td><td>${esc(r.category || '')}</td>
+          <td class="num">${qf(r.qty)}</td><td class="num">${money(r.revenue)}</td><td class="num ${pr < 0 ? 'neg' : ''}">${money(pr)}</td><td class="num">${Number(r.revenue) ? pct(pr / Number(r.revenue) * 100) : ''}</td><td class="num">${change(r.revenue, pv?.revenue)}</td></tr>`; }).join('')}</tbody></table></div>
+        ${list.length > 30 ? `<div class="ft">Top 30 of ${qf(list.length)} parts sold. The CSV has all of them.</div>` : ''}` : '<p class="empty">No parts sold in this quarter yet.</p>'}`;
+    $$('#ssort button', box).forEach(b => { b.onclick = () => { sortBy = b.dataset.s; store.set('salesSort', sortBy); drawBest(); }; });
+    $$('tr[data-item]', box).forEach(tr => { tr.onclick = () => { location.hash = 'item-' + tr.dataset.item; }; });
+    $('#scsv', box).onclick = () => download(`Best sellers ${qLabel(sel)}.csv`, '﻿' + [['Part number', 'Description', 'Category', 'Qty sold', 'Sales', 'Cost', 'Profit', `Sales ${qLabel(cFrom)}`], ...list.map(r => { const pv = prevI[r.item_id ? 'i' + r.item_id : 'p' + r.part_number]; return [r.part_number, r.description, r.category, r.qty, h2(r.revenue), h2(r.cost), h2(Number(r.revenue) - Number(r.cost)), h2(pv?.revenue || 0)]; })].map(r => r.map(csvCell).join(',')).join('\r\n'));
+  };
+  drawBest();
+  const tip = document.createElement('div'); tip.className = 'tip'; tip.hidden = true; $('.qchart').append(tip);
+  $$('.qchart .col').forEach(el => {
+    const c = chartQs[+el.dataset.i];
+    el.onmouseenter = el.onfocus = () => {
+      tip.innerHTML = `<b>${qLabel(c.quarter)}</b><br>Sales ${money(c.sales)}<br>Parts ${money(c.parts)}, labor ${money(c.labor)}<br>${c.invoices} invoice${c.invoices === 1 ? '' : 's'}`;
+      tip.hidden = false;
+      const cr = $('.qchart').getBoundingClientRect(), er = el.getBoundingClientRect(), ir = el.querySelector('i').getBoundingClientRect();
+      tip.style.left = `${Math.max(4, Math.min(er.left - cr.left + er.width / 2 - tip.offsetWidth / 2, cr.width - tip.offsetWidth - 4))}px`;
+      tip.style.top = `${Math.max(0, ir.top - cr.top - tip.offsetHeight - 8)}px`;
+    };
+    el.onmouseleave = el.onblur = () => { tip.hidden = true; };
+    el.onclick = () => { store.set('salesQ', el.dataset.q); route(); };
+  });
+  $$('#sqs button').forEach(b => { b.onclick = () => { store.set('salesQ', b.dataset.q); route(); }; });
+  $$('#scmp button').forEach(b => { b.onclick = () => { store.set('salesCmp', b.dataset.c); route(); }; });
+  $$('tr[data-cust]').forEach(tr => { tr.onclick = () => { location.hash = 'customer-' + tr.dataset.cust; }; });
+}
+function moverTable(list) {
+  return list.length ? `<table class="stack"><thead><tr><th>Part</th><th class="num">Qty, then and now</th><th class="num">Sales now</th><th class="num">Change</th></tr></thead><tbody>
+    ${list.map(m => `<tr><td><b>${esc(m.part_number || 'Non-stock')}</b> <span class="muted">${esc(m.description || '')}</span></td><td class="num">${qf(m.qThen)} to ${qf(m.qNow)}</td><td class="num">${money(m.now)}</td><td class="num"><span class="chg ${m.diff > 0 ? 'up' : 'dn'}">${m.diff > 0 ? '+' : '−'}${money(Math.abs(m.diff))}</span></td></tr>`).join('')}</tbody></table>`
+    : '<p class="empty">Nothing to show yet.</p>';
+}
+
 /* ---------- Download everything (zip of CSV files) ---------- */
 const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC_T[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
@@ -4129,7 +4427,7 @@ function downloadBlob(name, blob) {
 }
 const EXPORT = [['customers', 'id'], ['units', 'id'], ['vendors', 'id'], ['items', 'id'], ['item_costs', 'item_id'], ['item_barcodes', 'barcode'], ['inventory_txns', 'id'],
   ['work_orders', 'id'], ['wo_parts', 'id'], ['wo_labor', 'id'], ['wo_photos', 'id'], ['invoices', 'id'], ['invoice_lines', 'id'], ['payments', 'id'],
-  ['special_orders', 'id'], ['purchase_orders', 'id'], ['po_lines', 'id'], ['vendor_bills', 'id'], ['vendor_payments', 'id'], ['job_templates', 'id'], ['job_template_parts', 'id'], ['job_template_labor', 'id'], ['shop_tasks', 'id'], ['time_punches', 'id'], ['job_time', 'id'], ['schedule_events', 'id'], ['profiles', 'id'], ['shop_settings', 'id']];
+  ['special_orders', 'id'], ['purchase_orders', 'id'], ['po_lines', 'id'], ['vendor_bills', 'id'], ['vendor_payments', 'id'], ['job_templates', 'id'], ['job_template_parts', 'id'], ['job_template_labor', 'id'], ['shop_tasks', 'id'], ['receipts', 'id'], ['receipt_lines', 'id'], ['time_punches', 'id'], ['job_time', 'id'], ['schedule_events', 'id'], ['profiles', 'id'], ['shop_settings', 'id']];
 function toCsv(rows) {
   if (!rows.length) return '';
   const keys = [...new Set(rows.flatMap(r => Object.keys(r)))];
@@ -4437,7 +4735,7 @@ function printTestCheck() {
 }
 
 const ROUTES = { home: viewHome, time: viewTime, schedule: viewSchedule, scan: viewScan, inventory: viewInventory, item: viewItem, 'new-item': viewNewItem, workorders: viewWorkOrders, wo: viewWO, 'new-wo': viewNewWO, customers: viewCustomers, customer: viewCustomer, employees: viewEmployees, import: viewImport, account: viewAccount,
-  'new-est': (id, token) => viewNewWO(id, token, 'estimate'), needs: viewNeeds, jobs: viewJobs, job: viewJob, invoices: viewInvoices, invoice: viewInvoice, bills: viewBills, orders: viewOrders, po: viewPO, reports: viewReports };
+  'new-est': (id, token) => viewNewWO(id, token, 'estimate'), needs: viewNeeds, receiving: viewReceiving, receive: viewReceive, sales: viewSales, jobs: viewJobs, job: viewJob, invoices: viewInvoices, invoice: viewInvoice, bills: viewBills, orders: viewOrders, po: viewPO, reports: viewReports };
 
 /* ---------- start ---------- */
 sb.auth.onAuthStateChange(event => { if (event === 'SIGNED_OUT' && state.me) showLogin(); });

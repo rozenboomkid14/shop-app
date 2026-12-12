@@ -100,6 +100,9 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
 - **Counter sales:** a plain sale screen (who it's sold to, items scanned, total). Check out makes the sale and opens the payment window right away, and it prints as a sales receipt with the payment method instead of an invoice. Arrived special orders for that customer can be added.
 - **Billing address** on every customer, including ones added from the customer picker. It prints in the Bill To and Sold To boxes.
 - **Printouts** have no browser date, time or web address across the top (the page margin is built into the printout instead), and the printout is named after the document when saved as a PDF.
+- **Receiving** (admin and office): a list of every delivery, by vendor. Receive parts: pick the vendor, then scan each box or type its part number (scanning the same part again counts it up). Parts on open purchase orders from that vendor are shown and checked off; Add everything on order fills the list from the open orders. Unknown barcodes can be linked to a part, added as a new part, or received as a one-time item that isn't stocked. Saving puts the parts in stock and, with the vendor's invoice number, enters the bill in Bills. An unfinished delivery stays on that device until it's saved.
+- **Sales** (admin and office): pick a quarter and compare it with the quarter before or the same quarter last year (a quarter in progress is compared over the same number of days). Totals with the change, the last eight quarters as a chart, best sellers by sales, quantity or profit, what's selling more and less, parts sales by category, and top customers.
+- **Customers** is now admin and office only. Techs still see the customer's name on their work orders and can pick a customer when starting one.
 - **Look:** Archivo type throughout (narrow for headings and buttons, regular for reading), buttons with a firmer edge, and a one-row schedule toolbar.
 
 ## How it's built
