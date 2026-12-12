@@ -24,6 +24,7 @@ const TABLES: [string, string][] = [
   ["invoice_lines", "id"], ["payments", "id"], ["special_orders", "id"], ["purchase_orders", "id"], ["po_lines", "id"],
   ["vendor_bills", "id"], ["vendor_payments", "id"], ["job_templates", "id"], ["job_template_parts", "id"], ["job_template_labor", "id"], ["shop_tasks", "id"], ["receipts", "id"], ["receipt_lines", "id"],
   ["time_punches", "id"], ["job_time", "id"], ["schedule_events", "id"], ["profiles", "id"], ["shop_settings", "id"],
+  ["vault_entries", "id"], ["vault_numbers", "id"], ["vault_fits", "id"], ["vault_files", "id"], ["vault_changes", "id"],
 ];
 const KEEP = 12;
 
