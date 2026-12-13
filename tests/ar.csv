@@ -1,0 +1,10 @@
+,,Type,Date,Num,P. O. #,Name,Terms,Due Date,Aging,Open Balance
+Current,,,,,,,,,,
+,,Invoice,12/01/2026,4321,,Prairie Haulers:Unit 214 body,Net 30,12/31/2026,,"1,234.56"
+,,Invoice,12/05/2026,4330,PO-88,Hoksbergen Farms,Due on receipt,12/05/2026,7,289.00
+Total Current,,,,,,,,,,"1,523.56"
+1 - 30,,,,,,,,,,
+,,Credit Memo,11/20/2026,CM-12,,Prairie Haulers,,,,-50.00
+,,Invoice,11/02/2026,4290,,Mahaska County Roads,Net 30,12/02/2026,10,960.00
+Total 1 - 30,,,,,,,,,,910.00
+TOTAL,,,,,,,,,,"2,433.56"

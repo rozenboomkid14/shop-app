@@ -113,6 +113,9 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
 
 ## How it's built
 
+If you're picking this up in a new chat with Claude, start with `CLAUDE.md`: where everything lives, the permission rules, how to test (`tests/`) and how to put a fix live.
+
+
 - `index.html`, `app.js`: the whole app, plain JavaScript with no build step
 - `config.js`: the Supabase project address and publishable key
 - `vendor/`: pinned copies of supabase-js, JsBarcode, html5-qrcode and PapaParse
