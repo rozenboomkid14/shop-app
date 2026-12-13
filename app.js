@@ -668,6 +668,28 @@ function ticket(w, day = null, drag = false) {
     <div class="l1"><span class="n">#${w.id}</span>${state.running.has(w.id) ? '<span class="live" title="On the job clock now"></span>' : ''}<span class="h">${multi ? `Day ${idx + 1} of ${w.sched_days}` : hrs(w.est_hours)}</span></div>
     <div class="c">${esc(w.customers?.name || '')}</div>${unit ? `<div class="u">${esc(unit)}</div>` : ''}${w.complaint ? `<div class="x">${esc(w.complaint)}</div>` : ''}</div>`;
 }
+/* L&J Transport vans, read-only, from L&J's own app (a separate business with its own database).
+   L&J's van-schedule function checks this employee's sign-in with our project and sends back only the
+   van number and when it goes out and comes back. Nothing here can change L&J's data. */
+async function loadLjVans(from, to) {
+  const cfg = CFG.ljVans;
+  if (!cfg) return null;
+  try {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) return null;
+    const r = await fetch(cfg.url, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: cfg.key, Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ from, to }) });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return Array.isArray(j.trips) ? j.trips : null;
+  } catch { return null; }
+}
+const ljOnDay = (t, d) => ymd(new Date(t.out)) <= d && ymd(new Date(t.back)) >= d;
+function ljChip(t, d) {
+  const outD = ymd(new Date(t.out)), backD = ymd(new Date(t.back));
+  const tm = iso => new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const what = outD === d && backD === d ? `Out ${tm(t.out)}, back ${tm(t.back)}` : outD === d ? `Goes out ${tm(t.out)}` : backD === d ? `Back ${tm(t.back)}` : 'Out all day';
+  return `<div class="ev ev-lj" title="L&amp;J van ${esc(t.van)}: out ${esc(fmtWhen(t.out))}, back ${esc(fmtWhen(t.back))}"><b>Van ${esc(t.van)}</b>${esc(what)}</div>`;
+}
 function evChip(e) {
   const who = e.kind === 'time_off' ? (e.tech_id ? 'Off' : 'Closed') : e.kind === 'appointment' && e.start_time ? fmtTime(e.start_time) : '';
   return `<div class="ev ev-${esc(e.kind)}" data-ev="${e.id}">${who ? `<b>${esc(who)}</b>` : ''}${esc(e.title)}${e.customers?.name ? `<span class="muted"> for ${esc(e.customers.name)}</span>` : ''}</div>`;
@@ -878,20 +900,21 @@ async function viewSchedule(_, token) {
     <div id="sched">${skel(6)}</div>`;
   const load = async () => {
     const week = state.week, end = addDays(week, 6);
-    const [wos, unsched, events] = await Promise.all([
+    const [wos, unsched, events, lj] = await Promise.all([
       loadRunning().then(() => q(sb.from('work_orders').select(WO_SEL).eq('kind', 'job').gte('scheduled_date', addDays(week, -13)).lte('scheduled_date', end).order('id'))),
       q(sb.from('work_orders').select(WO_SEL).eq('kind', 'job').is('scheduled_date', null).in('status', OPEN).order('id')),
       q(sb.from('schedule_events').select('*, customers(name)').lte('event_date', end).or(`end_date.gte.${week},and(end_date.is.null,event_date.gte.${week})`).order('start_time', { nullsFirst: true })),
+      loadLjVans(week, end),
     ]);
     if (!live(token)) return;
-    data = { week, wos: wos.filter(w => woEnd(w) >= week), unsched, events };
+    data = { week, wos: wos.filter(w => woEnd(w) >= week), unsched, events, lj };
     render();
   };
   const days = () => {
     const out = [];
     for (let i = 0; i < 7; i++) {
       const d = addDays(data.week, i);
-      if (state.settings.work_days.includes(isoDow(d)) || data.wos.some(w => onDay(w, d)) || data.events.some(e => evOnDay(e, d) && e.kind !== 'time_off')) out.push(d);
+      if (state.settings.work_days.includes(isoDow(d)) || data.wos.some(w => onDay(w, d)) || data.events.some(e => evOnDay(e, d) && e.kind !== 'time_off') || (data.lj || []).some(x => ljOnDay(x, d))) out.push(d);
     }
     return out;
   };
@@ -914,10 +937,11 @@ async function viewSchedule(_, token) {
       $('#sched').innerHTML = `<div class="sched${solo ? ' solo' : ''}">${tray}<div>${ds.map(d => {
         const evs = data.events.filter(e => evOnDay(e, d));
         const shop = evs.filter(e => !e.tech_id);
+        const ljs = (data.lj || []).filter(x => ljOnDay(x, d));
         const lines = rows.map(r => ({ r, wos: data.wos.filter(w => onDay(w, d) && (w.assigned_to || '') === r.key), evs: evs.filter(e => e.tech_id && e.tech_id === r.key) })).filter(x => x.wos.length || x.evs.length);
         return `<section class="panel day${d === t ? ' is-today' : ''}"><div class="hd"><h2>${esc(fmtDay(d, { weekday: 'long', month: 'short', day: 'numeric' }))}</h2><button class="quiet" data-addday="${d}">${icon('plus')}Add</button></div>
-          ${shop.length ? `<div class="bd" style="padding-bottom:4px">${shop.map(evChip).join('')}</div>` : ''}
-          ${lines.length ? lines.map(x => `<div class="line"><div class="who">${esc(x.r.name)}</div><div class="tks">${x.evs.map(evChip).join('')}${x.wos.map(w => ticket(w, d)).join('')}</div></div>`).join('') : (shop.length ? '' : `<p class="empty" style="padding:16px">${solo ? 'Nothing scheduled for you' : 'Nothing scheduled'}</p>`)}</section>`;
+          ${shop.length || ljs.length ? `<div class="bd" style="padding-bottom:4px">${shop.map(evChip).join('')}${ljs.map(x => ljChip(x, d)).join('')}</div>` : ''}
+          ${lines.length ? lines.map(x => `<div class="line"><div class="who">${esc(x.r.name)}</div><div class="tks">${x.evs.map(evChip).join('')}${x.wos.map(w => ticket(w, d)).join('')}</div></div>`).join('') : (shop.length || ljs.length ? '' : `<p class="empty" style="padding:16px">${solo ? 'Nothing scheduled for you' : 'Nothing scheduled'}</p>`)}</section>`;
       }).join('')}</div></div>`;
     } else {
       const head = `<div class="corner"></div>` + ds.map(d => {
@@ -925,6 +949,7 @@ async function viewSchedule(_, token) {
         return `<div class="dh${d === t ? ' today' : ''}">${fmtDay(d, { weekday: 'short' })}${dayLoad ? `<small>${qf(r2(dayLoad))} h</small>` : ''}<b>${fmtDay(d, { day: 'numeric' })}</b></div>`;
       }).join('');
       const shopRow = `<div class="rh">Shop<span>Closures, drop-offs</span></div>` + ds.map(d => `<div class="cell shop${d === t ? ' today' : ''}">${data.events.filter(e => !e.tech_id && evOnDay(e, d)).map(evChip).join('')}<button class="add" data-add data-date="${d}" data-tech="shop" aria-label="Add for the whole shop">+</button></div>`).join('');
+      const ljRow = data.lj ? `<div class="rh">L&amp;J vans<span>Out and back</span></div>` + ds.map(d => `<div class="cell shop lj${d === t ? ' today' : ''}">${data.lj.filter(x => ljOnDay(x, d)).map(x => ljChip(x, d)).join('')}</div>`).join('') : '';
       const body = rows.map(r => {
         const weekLoad = ds.reduce((s, d) => s + loadOf(data.wos.filter(w => onDay(w, d) && (w.assigned_to || '') === r.key)), 0);
         return `<div class="rh">${esc(r.name)}${r.key ? `<span>${qf(r2(weekLoad))} of ${qf(cap * openDays)} h</span>` : ''}</div>` + ds.map(d => {
@@ -936,7 +961,7 @@ async function viewSchedule(_, token) {
             ${r.key && l ? `<div class="load${l > cap ? ' over' : l >= cap * 0.85 ? ' full' : ''}" title="${qf(r2(l))} of ${qf(cap)} hours"><i style="width:${Math.min(100, l / cap * 100)}%"></i></div>` : ''}</div>`;
         }).join('');
       }).join('');
-      $('#sched').innerHTML = `<div class="sched${solo ? ' solo' : ''}">${tray}<div class="board" id="board"><div class="bgrid" style="--n:${ds.length}">${head}${shopRow}${body}</div></div></div>`;
+      $('#sched').innerHTML = `<div class="sched${solo ? ' solo' : ''}">${tray}<div class="board" id="board"><div class="bgrid" style="--n:${ds.length}">${head}${shopRow}${ljRow}${body}</div></div></div>`;
     }
     bind();
   };

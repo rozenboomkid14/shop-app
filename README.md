@@ -125,6 +125,9 @@ The shop's own know-how in one place, on every iPad.
 - **Galaxy view:** every entry is a dot around its system, colored by kind, with lines between entries that share a part number or a truck. 3D, with a switch to 2D.
 - Files live in the private `vault` storage bucket. The vault tables and the questions log are in the weekly backup and in Download everything; the photos and PDFs themselves are not.
 
+### L&J Transport vans
+- **Schedule:** an "L&J vans" row on the board (and in the list view) shows each L&J van's number and when it goes out and comes back, from L&J Transport's own app. It's read-only, and nothing else from L&J (customers, drivers, billing) shows here. If L&J's app can't be reached, the row is left off and the board works as usual.
+
 ## How it's built
 
 If you're picking this up in a new chat with Claude, start with `CLAUDE.md`: where everything lives, the permission rules, how to test (`tests/`) and how to put a fix live.

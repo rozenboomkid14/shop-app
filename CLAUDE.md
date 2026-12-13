@@ -107,6 +107,7 @@ python3 tests/smoke8.py       # receiving, quarterly sales, what techs can't see
 python3 tests/smoke9.py       # My notes (typing, drawing, photos)
 python3 tests/smoke10.py      # Vault: search, entries, photo zoom, add/edit, verify and flag, tech limits
 python3 tests/smoke11.py      # Vault AI: Ask, Read with AI and its checks, unanswered questions, galaxy view 2D/3D
+python3 tests/smoke12.py      # L&J vans row on the schedule (board, list, phone), and the board still works when L&J is down
 python3 tests/shots.py home,schedule ipad,phone   # screenshots into tests/out/; ROLE=tech for a tech
 ```
 
@@ -136,7 +137,6 @@ GitHub Pages is usually live within a couple of minutes. iPads may need a reload
 - Supabase is on the Free plan: it pauses after a week with no use and has no daily backups. Pro
   ($25/month) fixes both. Recommended, not done.
 - Card payments are recorded, not processed. Caleb uses Square and is weighing other processors.
-- L&J Transport (Caleb's car, truck and trailer rental business) may get its own copy of this app later.
 - Vault phase 3 (planned with Caleb): links to units, inventory and work orders, and a "what was the fix?"
   prompt when a work order closes.
 
@@ -157,3 +157,18 @@ GitHub Pages is usually live within a couple of minutes. iPads may need a reload
   `net._http_response`. The backup key acts as the vault checker. Each ask costs about a cent or two.
 - Galaxy view (`#vgalaxy`): `vendor/3d-force-graph-1.80.3.min.js` (1.5 MB, loaded only on that page) and
   `vendor/force-graph-1.52.1.min.js` for 2D (MIT, `vendor/force-graph-LICENSE.txt`). Choice is remembered per iPad.
+
+## L&J Transport vans on the schedule
+
+L&J Transport (Caleb's rental business) has its own copy of this app: repo `rozenboomkid14/lj-app`, its own
+Supabase project `lj-transport` (`kghpyzmhvmenpoaqzwpr`), its own logins, customers, billing and paperwork.
+Caleb wants the two kept separate. The one link: Vanderbeek's schedule shows an "L&J vans" row with the van
+number and when each van goes out and comes back, nothing else.
+
+- `loadLjVans()` in app.js POSTs `{from, to}` to L&J's `van-schedule` edge function (`CFG.ljVans` in
+  config.js) with this employee's own access token. L&J's function checks that token with this project
+  (`/auth/v1/user` plus an active `profiles` row) and returns `{trips: [{van, out, back}]}`.
+- Read-only: the chips (`ljChip`, class `ev-lj`) don't open anything. If L&J doesn't answer, the row is
+  left off and the rest of the board works. L&J changes aren't live; the board picks them up on reload,
+  week change, or the 5-minute TV refresh.
+- Nothing from this project goes to L&J except the sign-in check. Don't add L&J data beyond van, out and back.
