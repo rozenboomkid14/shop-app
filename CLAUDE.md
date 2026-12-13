@@ -55,6 +55,10 @@ Rules Caleb set; keep them true in both the app and the database:
   unless `private.is_staff()`.
 - Only admin and office see who's clocked in, timesheets and hours; techs see their own.
 - My notes are private to their owner and are left out of backups and exports.
+- Vault: anyone can add or edit, but only the vault checker (`profiles.vault_verifier`, Caleb alone,
+  not every admin) can mark an entry verified. When anyone else changes a verified entry or its part
+  numbers, fits or files, the database puts it back to unverified. Flags need a reason and stay until the
+  checker verifies or clears them. Techs can delete only their own unverified entries.
 
 Secrets: the service role key lives only inside edge functions. The backup key is in Supabase Vault
 (`backup_key`); the app shows it only to an admin inside the Google Drive setup dialog. Never put either
@@ -72,8 +76,13 @@ in this repo or in chat.
   back with `setval` in a small migration.
 - Run `get_advisors` (security) after changes. Expected warnings: intentional SECURITY DEFINER
   functions, leaked-password protection, unused indexes.
-- The `vault_*` tables, `vault_search()` and the `vault` bucket are the start of an employee knowledge
-  base built in a separate chat. Leave them alone unless that's the task.
+- Vault tables: `vault_entries` (kind part/diagram/fix/procedure, status unverified/verified/flagged,
+  `fts` search column), `vault_numbers` (part numbers, `norm` = letters and digits only), `vault_fits`
+  (years, make, model, engine, optional unit), `vault_files` (photos and PDFs in the `vault` bucket) and
+  `vault_changes` (history, written only by triggers, kept after an entry is deleted). The status rules live
+  in `private.vault_entries_before()` and `private.vault_child_changed()`; search is `vault_search()`.
+- New tables here don't get grants automatically: add `grant select, insert, update, delete ... to
+  authenticated` (and `grant execute` on new functions) or the app gets "permission denied".
 
 ## Testing
 
@@ -90,6 +99,7 @@ python3 tests/smoke6.py       # needs done list, schedule "Just me" and full scr
 python3 tests/smoke7.py       # counter sale, sales receipts, billing address, printouts
 python3 tests/smoke8.py       # receiving, quarterly sales, what techs can't see
 python3 tests/smoke9.py       # My notes (typing, drawing, photos)
+python3 tests/smoke10.py      # Vault: search, entries, photo zoom, add/edit, verify and flag, tech limits
 python3 tests/shots.py home,schedule ipad,phone   # screenshots into tests/out/; ROLE=tech for a tech
 ```
 
@@ -120,4 +130,9 @@ GitHub Pages is usually live within a couple of minutes. iPads may need a reload
   ($25/month) fixes both. Recommended, not done.
 - Card payments are recorded, not processed. Caleb uses Square and is weighing other processors.
 - L&J Transport (Caleb's car, truck and trailer rental business) may get its own copy of this app later.
-- Employee knowledge vault: database tables exist, app screens not built here yet.
+- Vault phase 2 (planned with Caleb): AI answers that use only what's in the vault and show their
+  sources, AI reading of uploaded photos and PDFs (a tech confirms every number before it saves), and a
+  galaxy view of entries by category (3D, with a switch to 2D when it gets crowded). Caleb is adding the
+  Claude API key as the edge function secret `ANTHROPIC_API_KEY`; meaning-based search can use Supabase's
+  built-in `gte-small` model, so no second key. Phase 3: links to units, inventory and work orders, and a
+  "what was the fix?" prompt when a work order closes.

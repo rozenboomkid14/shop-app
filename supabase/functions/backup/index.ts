@@ -60,7 +60,7 @@ async function buildZip() {
   files["README.txt"] = strToU8(
     `${s?.shop_name ?? "Shop"} data, backed up ${new Date().toLocaleString("en-US", { timeZone: "America/Chicago" })} (Iowa time).\r\n` +
       "Each file is one table and opens in Excel. Rows link to each other by their id columns, for example work_orders.customer_id matches customers.id.\r\n" +
-      "Photos stay in the app; wo_photos lists them.\r\n",
+      "Photos and PDFs stay in the app; wo_photos and vault_files list them.\r\n",
   );
   return { zip: zipSync(files, { level: 6 }), rowCount };
 }

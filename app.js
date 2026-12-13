@@ -606,8 +606,8 @@ const NAV = () => [
 ];
 const HNAV = () => isStaff()
   ? [['home', 'Dashboard', 1], ['schedule', 'Schedule', 1], ['workorders', 'Work orders', 1], ['invoices', 'Invoices', 1], ['inventory', 'Inventory', 1],
-     ['needs', 'Needs done', 2], ['orders', 'Parts orders', 2], ['customers', 'Customers', 2], ['receiving', 'Receiving', 3], ['bills', 'Bills', 3], ['reports', 'Reports', 3]]
-  : [['home', 'Dashboard', 1], ['schedule', 'Schedule', 1], ['workorders', 'Work orders', 1], ['needs', 'Needs done', 1], ['time', 'Time clock', 1],
+     ['needs', 'Needs done', 2], ['vault', 'Vault', 2], ['orders', 'Parts orders', 2], ['customers', 'Customers', 2], ['receiving', 'Receiving', 3], ['bills', 'Bills', 3], ['reports', 'Reports', 3]]
+  : [['home', 'Dashboard', 1], ['schedule', 'Schedule', 1], ['workorders', 'Work orders', 1], ['vault', 'Vault', 1], ['needs', 'Needs done', 1], ['time', 'Time clock', 1],
      ['inventory', 'Inventory', 2], ['scan', 'Scan', 2], ['notes', 'My notes', 3]];
 function renderShell() {
   app.classList.remove('out', 'drawer');
