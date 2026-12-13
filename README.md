@@ -120,7 +120,10 @@ The shop's own know-how in one place, on every iPad.
 - **History:** every change is logged with who made it, and an edit keeps what the entry said before.
 - **Search:** exact part numbers first (dashes and spaces don't matter), then partial part numbers, then words, fault codes and trucks. Filter by kind, system and verified.
 - **Photos:** kept up to 3200 pixels so the fine print on wiring diagrams stays readable. Pinch, double-tap or use the buttons to zoom.
-- Files live in the private `vault` storage bucket. The vault tables are in the weekly backup and in Download everything; the photos and PDFs themselves are not.
+- **Ask the vault:** type a question and tap Ask. The AI answers only from vault entries, shows the entries it used (part numbers straight from the entry, never retyped), says when something isn't in the vault or comes from an entry that isn't checked or is flagged, and calls out any number that isn't in the vault word for word. "This answer isn't right" sends feedback. Check entries lists the questions it couldn't answer, so the vault can be filled in.
+- **Read with AI:** start from a photo of a page or a PDF, or tap Read with AI on any photo or PDF in an entry. The AI fills in what's empty and marks it in yellow; every part number and truck it filled in has to be ticked "Checked against the page", and nothing saves while a [?] is left. The text it read is kept with the file and is searchable.
+- **Galaxy view:** every entry is a dot around its system, colored by kind, with lines between entries that share a part number or a truck. 3D, with a switch to 2D.
+- Files live in the private `vault` storage bucket. The vault tables and the questions log are in the weekly backup and in Download everything; the photos and PDFs themselves are not.
 
 ## How it's built
 

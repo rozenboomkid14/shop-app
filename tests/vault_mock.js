@@ -6,7 +6,7 @@
     profiles: [ME, { id: 'u-tech', username: 'mike', full_name: 'Mike T', role: 'tech', active: true, on_schedule: true, vault_verifier: false }],
     vendors: [], shop_settings: [{ id: 1, shop_name: 'Vanderbeek Truck Accessories', day_hours: 8, work_days: [1, 2, 3, 4, 5] }],
     units: [{ id: 1, make: 'Ford', model: 'F-650' }, { id: 2, make: 'Freightliner', model: 'M2 106' }],
-    vault_entries: [], vault_numbers: [], vault_fits: [], vault_files: [], vault_changes: [],
+    vault_entries: [], vault_numbers: [], vault_fits: [], vault_files: [], vault_changes: [], vault_questions: [],
   }, window.__SEED || {});
   const ids = {};
   for (const [t, rows] of Object.entries(db)) ids[t] = rows.reduce((m, r) => Math.max(m, typeof r.id === 'number' ? r.id : 0), 0);
@@ -119,7 +119,22 @@
     },
     channel: () => { const c = { on: () => c, subscribe: () => c }; return c; },
     removeChannel: () => {},
-    functions: { invoke: async () => ({ data: null, error: null }) },
+    // vault-ai: canned answers; a test can set window.__AI = { ask, read, error } to change them
+    functions: { invoke: async (name, opts) => {
+      const body = (opts || {}).body || {};
+      (window.__AI_CALLS = window.__AI_CALLS || []).push({ name, body });
+      if (name !== 'vault-ai') return { data: null, error: null };
+      const h = window.__AI || {};
+      if (h.error) return { data: null, error: { message: 'Edge Function returned a non-2xx status code', context: { json: async () => ({ error: h.error }) } } };
+      if (body.action === 'ask') return { data: h.ask || { id: 1, found: true, answer: 'Use FS1065 [1]. WIX 33358 is the cross-reference [1].', sources: [1], unmatched: [] }, error: null };
+      if (body.action === 'read') return { data: h.read || {
+        kind: 'diagram', title: 'Lift gate power', system: 'Lift gate', codes: '', symptom: '', cause: '', correction: '',
+        part_numbers: [{ number: '264400-01', brand: 'Maxon', note: 'Replacement solenoid' }],
+        fits: [{ year_from: 2019, year_to: 2019, make: 'International', model: 'MV607', engine: '' }],
+        key_facts: 'Solenoid control: pin 2[?] of C210, 14 AWG yellow', transcript: 'LIFT GATE POWER\nSolenoid control: pin 2 of C210', unclear: ['pin 2 on C210'],
+      }, error: null };
+      return { data: {}, error: null };
+    } },
   };
   window.supabase = { createClient: () => client };
 })();

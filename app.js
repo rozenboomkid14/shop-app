@@ -627,7 +627,7 @@ function renderShell() {
 
 /* ---------- router ---------- */
 let routeToken = 0;
-const navGroup = n => ({ item: 'inventory', 'new-item': 'inventory', wo: 'workorders', 'new-wo': 'workorders', 'new-est': 'workorders', jobs: 'workorders', job: 'workorders', customer: 'customers', invoice: 'invoices', po: 'orders', receive: 'receiving', note: 'notes', vitem: 'vault', vedit: 'vault', vnew: 'vault', vcheck: 'vault' }[n] || n);
+const navGroup = n => ({ item: 'inventory', 'new-item': 'inventory', wo: 'workorders', 'new-wo': 'workorders', 'new-est': 'workorders', jobs: 'workorders', job: 'workorders', customer: 'customers', invoice: 'invoices', po: 'orders', receive: 'receiving', note: 'notes', vitem: 'vault', vedit: 'vault', vnew: 'vault', vcheck: 'vault', vgalaxy: 'vault' }[n] || n);
 const STAFF_ONLY = ['import', 'new-item', 'invoices', 'invoice', 'bills', 'orders', 'po', 'reports', 'jobs', 'job', 'customers', 'customer', 'receiving', 'receive', 'sales'];
 const live = t => t === routeToken;
 function dropChannel() { if (state.channel) { sb.removeChannel(state.channel); state.channel = null; } }
@@ -4626,7 +4626,7 @@ function downloadBlob(name, blob) {
 const EXPORT = [['customers', 'id'], ['units', 'id'], ['vendors', 'id'], ['items', 'id'], ['item_costs', 'item_id'], ['item_barcodes', 'barcode'], ['inventory_txns', 'id'],
   ['work_orders', 'id'], ['wo_parts', 'id'], ['wo_labor', 'id'], ['wo_photos', 'id'], ['invoices', 'id'], ['invoice_lines', 'id'], ['payments', 'id'],
   ['special_orders', 'id'], ['purchase_orders', 'id'], ['po_lines', 'id'], ['vendor_bills', 'id'], ['vendor_payments', 'id'], ['job_templates', 'id'], ['job_template_parts', 'id'], ['job_template_labor', 'id'], ['shop_tasks', 'id'], ['receipts', 'id'], ['receipt_lines', 'id'], ['time_punches', 'id'], ['job_time', 'id'], ['schedule_events', 'id'], ['profiles', 'id'], ['shop_settings', 'id'],
-  ['vault_entries', 'id'], ['vault_numbers', 'id'], ['vault_fits', 'id'], ['vault_files', 'id'], ['vault_changes', 'id']];
+  ['vault_entries', 'id'], ['vault_numbers', 'id'], ['vault_fits', 'id'], ['vault_files', 'id'], ['vault_changes', 'id'], ['vault_questions', 'id']];
 function toCsv(rows) {
   if (!rows.length) return '';
   const keys = [...new Set(rows.flatMap(r => Object.keys(r)))];
@@ -4975,7 +4975,7 @@ async function shrinkForVault(file) {
     return blob ? { blob, ext: 'jpg', type: 'image/jpeg' } : null;
   } catch { return null; } finally { URL.revokeObjectURL(url); }
 }
-async function vaultUpload(entryId, file) {
+async function vaultUpload(entryId, file, aiText = null) {
   const pdf = isPdf(file);
   if (!pdf && !/^image\//.test(file.type) && !/\.(jpe?g|png|webp|heic|heif)$/i.test(file.name || '')) throw new Error(`${file.name} isn’t a photo or a PDF.`);
   if (file.size > 50 * 1048576) throw new Error(`${file.name} is over 50 MB. Split it into smaller files first.`);
@@ -4984,7 +4984,7 @@ async function vaultUpload(entryId, file) {
   const path = `${entryId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${up.ext}`;
   const { error } = await sb.storage.from('vault').upload(path, up.blob, { contentType: up.type, upsert: false });
   if (error) throw error;
-  try { await q(sb.from('vault_files').insert({ entry_id: entryId, path, name: file.name || (pdf ? 'Document.pdf' : 'Photo'), mime: up.type })); }
+  try { await q(sb.from('vault_files').insert({ entry_id: entryId, path, name: file.name || (pdf ? 'Document.pdf' : 'Photo'), mime: up.type, ai_text: aiText || null })); }
   catch (e) { await sb.storage.from('vault').remove([path]); throw e; }
 }
 
@@ -5100,15 +5100,18 @@ async function viewVault(_, token) {
   const toCheck = canVerify() ? (await sb.from('vault_entries').select('id', { count: 'exact', head: true }).neq('status', 'verified')).count || 0 : 0;
   if (!live(token)) return;
   main.innerHTML = `${ph('Vault', 'The shop’s own know-how: part numbers, diagrams, fixes and how-tos. Anyone can add to it. An entry shows <b>Verified</b> once it has been checked.',
-      `${canVerify() ? `<a class="btn" href="#vcheck">${icon('verified')}Check entries${toCheck ? ` <span class="tag">${toCheck}</span>` : ''}</a>` : ''}<a class="btn primary" href="#vnew">${icon('plus')}Add to the vault</a>`)}
+      `<a class="btn" href="#vgalaxy">${icon('orbit')}Galaxy view</a>${canVerify() ? `<a class="btn" href="#vcheck">${icon('verified')}Check entries${toCheck ? ` <span class="tag">${toCheck}</span>` : ''}</a>` : ''}<a class="btn primary" href="#vnew">${icon('plus')}Add to the vault</a>`)}
     <div class="vsearch">
-      <div class="vq">${icon('search')}<input type="search" id="vq" data-search value="${esc(f.q)}" placeholder="Part number, fault code, truck or words" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Search the vault"></div>
+      <div class="vqrow"><div class="vq">${icon('search')}<input type="search" id="vq" data-search value="${esc(f.q)}" placeholder="Search, or ask a question" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Search the vault or ask a question" enterkeyhint="send"></div>
+        <button type="button" class="primary" id="vask">${icon('brain')}Ask</button></div>
+      <p class="hint" style="margin:0">Matches show as you type. Tap <b>Ask</b> and the AI answers from what’s in the vault, with the entries it used.</p>
       <div class="vfilters">
         <div class="seg" id="vkind">${[['', 'Everything'], ...Object.entries(VKIND).map(([key, v]) => [key, v.many])].map(([key, label]) => `<button type="button" data-k="${key}" class="${f.kind === key ? 'on' : ''}">${esc(label)}</button>`).join('')}</div>
         <select id="vsys" aria-label="System"><option value="">Every system</option>${VSYS.map(x => `<option${f.system === x ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>
         <select id="vst" aria-label="Checked or not"><option value="">Checked or not</option><option value="verified"${f.status === 'verified' ? ' selected' : ''}>Verified only</option><option value="check"${f.status === 'check' ? ' selected' : ''}>Not checked yet or flagged</option></select>
       </div>
     </div>
+    <div id="vans"></div>
     <div id="vres">${skel(5)}</div>`;
   const res = $('#vres');
   let n = 0, timer = 0;
@@ -5128,6 +5131,9 @@ async function viewVault(_, token) {
   };
   const go = () => { clearTimeout(timer); timer = setTimeout(() => run().catch(fail), 220); };
   $('#vq').oninput = e => { f.q = e.target.value.trim(); go(); };
+  const ask = () => { const question = $('#vq').value.trim(); if (!question) return toast('Type a question first.', 'err'); askVault($('#vans'), question); };
+  $('#vask').onclick = ask;
+  $('#vq').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); ask(); } };
   $$('#vkind button').forEach(b => { b.onclick = () => { f.kind = b.dataset.k; $$('#vkind button').forEach(x => x.classList.toggle('on', x === b)); go(); }; });
   $('#vsys').onchange = e => { f.system = e.target.value; go(); };
   $('#vst').onchange = e => { f.status = e.target.value; go(); };
@@ -5250,22 +5256,27 @@ async function viewVaultEdit(id, token) {
   if (!live(token)) return;
   const removeFiles = new Set();
   let newFiles = [];
-  const numRow = (n = {}) => `<div class="vrow vnum" data-row="num"${n.id ? ` data-id="${n.id}"` : ''}>
+  const okBox = '<label class="vok"><input type="checkbox" name="ok"> Checked against the page</label>';
+  const numRow = (n = {}, ai = false) => `<div class="vrow vnum${ai ? ' ai' : ''}" data-row="num"${n.id ? ` data-id="${n.id}"` : ''}${ai ? ' data-ai="1"' : ''}>
       <div><label>Part number</label><input name="number" class="pn" value="${esc(n.number || '')}" placeholder="FS1065" autocapitalize="characters" autocomplete="off" spellcheck="false"></div>
       <div><label>Brand</label><input name="brand" value="${esc(n.brand || '')}" placeholder="Fleetguard" list="vbrands"></div>
       <div><label>Note</label><input name="note" value="${esc(n.note || '')}" placeholder="OEM, or the cheaper one that fits"></div>
-      <button type="button" class="quiet icon-only x" data-del aria-label="Remove this number">${icon('trash')}</button></div>`;
-  const fitRow = (x = {}) => `<div class="vrow vfit" data-row="fit"${x.id ? ` data-id="${x.id}"` : ''}${x.unit_id ? ` data-unit="${x.unit_id}"` : ''}>
+      <button type="button" class="quiet icon-only x" data-del aria-label="Remove this number">${icon('trash')}</button>${ai ? okBox : ''}</div>`;
+  const fitRow = (x = {}, ai = false) => `<div class="vrow vfit${ai ? ' ai' : ''}" data-row="fit"${x.id ? ` data-id="${x.id}"` : ''}${x.unit_id ? ` data-unit="${x.unit_id}"` : ''}${ai ? ' data-ai="1"' : ''}>
       <div><label>Year from</label><input name="year_from" inputmode="numeric" value="${esc(x.year_from || '')}" placeholder="2011"></div>
       <div><label>to</label><input name="year_to" inputmode="numeric" value="${esc(x.year_to || '')}" placeholder="2016"></div>
       <div><label>Make</label><input name="make" value="${esc(x.make || '')}" list="vmakes" placeholder="Ford"></div>
       <div><label>Model</label><input name="model" value="${esc(x.model || '')}" list="vmodels" placeholder="F-650"></div>
       <div><label>Engine</label><input name="engine" value="${esc(x.engine || '')}" list="vengines" placeholder="Cummins 6.7"></div>
-      <button type="button" class="quiet icon-only x" data-del aria-label="Remove this truck">${icon('trash')}</button></div>`;
+      <button type="button" class="quiet icon-only x" data-del aria-label="Remove this truck">${icon('trash')}</button>${ai ? okBox : ''}</div>`;
   const shows = (kinds, html) => `<div data-show="${kinds}">${html}</div>`;
   main.innerHTML = `${ph(isNew ? 'Add to the vault' : 'Edit vault entry', canVerify() ? 'You’re the checker, so what you save can go in as verified.' : 'It will show as <b>Not checked yet</b> until it has been verified.', `<a class="btn" href="${isNew ? '#vault' : `#vitem-${e.id}`}">Cancel</a>`)}
     <form id="vf" autocomplete="off">
-      <section class="panel"><div class="hd"><h2>${isNew ? 'What are you adding?' : 'What kind of entry is it?'}</h2></div><div class="bd"><div class="vkinds">${Object.entries(VKIND).map(([key, v]) => `<button type="button" data-kind="${key}" class="${d.kind === key ? 'on' : ''}">${icon(v.icon)}${esc(v.one)}</button>`).join('')}</div></div></section>
+      <section class="panel"><div class="hd"><h2>${isNew ? 'What are you adding?' : 'What kind of entry is it?'}</h2></div><div class="bd"><div class="vkinds">${Object.entries(VKIND).map(([key, v]) => `<button type="button" data-kind="${key}" class="${d.kind === key ? 'on' : ''}">${icon(v.icon)}${esc(v.one)}</button>`).join('')}</div>
+        ${isNew ? `<div class="vstart"><span>Or start from a page and let the AI fill it in:</span>
+          <label class="btn" for="vaicam">${icon('camera')}Photo of a page</label><input type="file" id="vaicam" accept="image/*" capture="environment" hidden>
+          <label class="btn" for="vaipick">${icon('camera2')}Photo or PDF from files</label><input type="file" id="vaipick" accept="image/*,application/pdf,.pdf" hidden></div>` : ''}</div></section>
+      <div id="vainote" hidden></div>
       <div id="vrest"${d.kind ? '' : ' hidden'}>
       <section class="panel"><div class="bd">
         <div class="field"><label for="vtitle" id="vtl">${esc((VKIND[d.kind] || VKIND.part).title)}</label><input id="vtitle" name="title" value="${esc(d.title)}" placeholder="${esc((VKIND[d.kind] || VKIND.part).ph)}" required></div>
@@ -5281,16 +5292,17 @@ async function viewVaultEdit(id, token) {
           <p class="hint">On an iPad, tap the microphone on the keyboard to talk instead of type.</p></div>
       </div></section>
       <section class="panel"><div class="hd"><h2>${icon('hash')}Part numbers</h2><button type="button" class="quiet" id="vaddnum">${icon('plus')}Add a number</button></div><div class="bd">
-        <div class="vrows" id="vnums">${d.numbers.map(numRow).join('')}</div>
+        <div class="vrows" id="vnums">${d.numbers.map(n => numRow(n)).join('')}</div>
         <p class="hint">Type each number exactly as it’s printed. Put other brands’ numbers for the same part on their own lines as cross-references.</p></div></section>
       <section class="panel"><div class="hd"><h2>${icon('truck')}Fits</h2><button type="button" class="quiet" id="vaddfit">${icon('plus')}Add a truck</button></div><div class="bd">
-        <div class="vrows" id="vfitrows">${d.fits.map(fitRow).join('')}</div>
+        <div class="vrows" id="vfitrows">${d.fits.map(x => fitRow(x)).join('')}</div>
         <p class="hint">Leave this empty if it applies to any truck.</p></div></section>
       <section class="panel"><div class="hd"><h2>${icon('photo')}Photos and PDFs</h2>
           <label class="btn quiet" for="vcam">${icon('camera')}Take a photo</label><input type="file" id="vcam" accept="image/*" capture="environment" hidden>
           <label class="btn quiet" for="vpick">${icon('camera2')}Add photos or PDFs</label><input type="file" id="vpick" accept="image/*,application/pdf,.pdf" multiple hidden></div>
         <div id="vfiles"></div>
         <p class="hint" style="padding:0 16px 14px">For diagrams and binder pages, lay the page flat, fill the frame and avoid glare. The original PDF reads best.</p></section>
+      <section class="panel vaicheck" id="vaicheck" hidden><div class="bd"><label class="check"><input type="checkbox"> I checked the text the AI filled in (marked in yellow) against the page</label></div></section>
       ${canVerify() ? `<section class="panel"><div class="bd"><label class="check"><input type="checkbox" id="vver"${isNew || e.status === 'verified' ? ' checked' : ''}> Verified: I checked it and it’s right</label></div></section>` : ''}
       <div class="row"><button class="primary" id="vsave">${icon('check')}${isNew ? 'Save to the vault' : 'Save changes'}</button><a class="btn" href="${isNew ? '#vault' : `#vitem-${e.id}`}">Cancel</a></div>
       </div>
@@ -5326,10 +5338,60 @@ async function viewVaultEdit(id, token) {
     box.innerHTML = `<div class="photos">${kept.map(x => {
       const gone = removeFiles.has(x.id);
       const inner = /pdf/.test(x.mime || '') ? `<span class="pdf-t">${icon('pdf')}<span>${esc(x.name || 'PDF')}</span></span>` : urls[x.path] ? `<img src="${esc(urls[x.path])}" alt="">` : '';
-      return `<div class="ph-t vf-t${gone ? ' gone' : ''}">${inner}<button type="button" class="vf-x" data-rm="${x.id}" aria-label="${gone ? 'Keep' : 'Remove'} ${esc(x.name || 'file')}">${gone ? icon('undo') : icon('close')}</button></div>`;
-    }).join('')}${newFiles.map((f, i) => `<div class="ph-t vf-t new">${f.preview ? `<img src="${esc(f.preview)}" alt="">` : `<span class="pdf-t">${icon('pdf')}<span>${esc(f.file.name)}</span></span>`}<span class="vf-new">New</span><button type="button" class="vf-x" data-rmn="${i}" aria-label="Remove ${esc(f.file.name)}">${icon('close')}</button></div>`).join('')}</div>`;
+      const read = !gone && urls[x.path] ? `<button type="button" class="vf-read" data-reade="${x.id}">${x.ai_text || readOld.has(x.id) ? 'Read again' : 'Read with AI'}</button>` : '';
+      return `<div class="ph-t vf-t${gone ? ' gone' : ''}">${inner}${read}<button type="button" class="vf-x" data-rm="${x.id}" aria-label="${gone ? 'Keep' : 'Remove'} ${esc(x.name || 'file')}">${gone ? icon('undo') : icon('close')}</button></div>`;
+    }).join('')}${newFiles.map((f, i) => `<div class="ph-t vf-t new">${f.preview ? `<img src="${esc(f.preview)}" alt="">` : `<span class="pdf-t">${icon('pdf')}<span>${esc(f.file.name)}</span></span>`}<span class="vf-new">New</span><button type="button" class="vf-read" data-readn="${i}">${f.aiText ? 'Read again' : 'Read with AI'}</button><button type="button" class="vf-x" data-rmn="${i}" aria-label="Remove ${esc(f.file.name)}">${icon('close')}</button></div>`).join('')}</div>`;
     $$('[data-rm]', box).forEach(b => { b.onclick = () => { const fid = Number(b.dataset.rm); if (removeFiles.has(fid)) removeFiles.delete(fid); else removeFiles.add(fid); drawFiles(); }; });
     $$('[data-rmn]', box).forEach(b => { b.onclick = () => { const f = newFiles[+b.dataset.rmn]; if (f.preview) URL.revokeObjectURL(f.preview); newFiles.splice(+b.dataset.rmn, 1); drawFiles(); }; });
+    $$('[data-readn]', box).forEach(b => { b.onclick = () => { const f = newFiles[+b.dataset.readn]; readPage(b, async () => f.file, f.file.name, isPdf(f.file), t => { f.aiText = t; }); }; });
+    $$('[data-reade]', box).forEach(b => {
+      b.onclick = () => {
+        const x = d.files.find(y => y.id === Number(b.dataset.reade));
+        readPage(b, async () => { const r = await fetch(urls[x.path]); if (!r.ok) throw new Error('Couldn’t open that file.'); return r.blob(); }, x.name || 'file', /pdf/.test(x.mime || ''), t => { readOld.set(x.id, t); });
+      };
+    });
+  };
+  // The AI reads a photo or PDF and fills in what's empty. Everything it fills in is marked and has to be checked.
+  const readOld = new Map();
+  let aiText = false;
+  const normPn = t => String(t || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const applyDraft = (r, name) => {
+    if (!kind) setKind(r.kind || 'diagram');
+    const fill = (sel, val, only) => {
+      const el = $(sel);
+      if (!el || !val || el.closest('[hidden]')) return;
+      if (!el.value.trim()) el.value = val;
+      else if (only || el.value.includes(val)) return;
+      else el.value += (el.tagName === 'TEXTAREA' ? '\n\n' : ', ') + val;
+      el.classList.add('ai-filled');
+      aiText = true;
+    };
+    fill('#vtitle', r.title, true);
+    if (r.system && !$('#vsys2').value) { $('#vsys2').value = r.system; $('#vsys2').classList.add('ai-filled'); aiText = true; }
+    fill('#vcodes', r.codes); fill('#vsym', r.symptom); fill('#vcause', r.cause); fill('#vcorr', r.correction); fill('#vbody', r.key_facts);
+    $$('#vnums [data-row]').forEach(row => { if (!row.dataset.id && !$('[name="number"]', row).value.trim()) row.remove(); });
+    const have = new Set($$('#vnums [name="number"]').map(i => normPn(i.value)));
+    let rows = 0;
+    for (const n of r.part_numbers || []) { const k = normPn(n.number); if (!k || have.has(k)) continue; have.add(k); addRow('#vnums', numRow(n, true)); rows++; }
+    for (const x of r.fits || []) { addRow('#vfitrows', fitRow(x, true)); rows++; }
+    if (kind === 'part' && !$$('#vnums [data-row]').length) addRow('#vnums', numRow());
+    $('#vaicheck').hidden = !aiText;
+    const note = $('#vainote');
+    note.hidden = false;
+    note.innerHTML = `<div class="vbar wait">${icon('brain')}<div><b>The AI read “${esc(name)}”.</b> What it filled in is marked in yellow. Check every part number and truck against the page and tick each one before you save.${(r.unclear || []).length ? `<br><b>It wasn’t sure about:</b> ${r.unclear.map(esc).join('; ')}` : ''}${!rows && !aiText ? '<br>It didn’t find anything new to fill in.' : ''}</div></div>`;
+    note.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  const readPage = async (btn, getBlob, name, pdf, keep) => {
+    const was = btn.innerHTML;
+    btn.innerHTML = `${icon('brain')}Reading…`;
+    btn.classList.add('working');
+    await busy(btn, async () => {
+      const r = await aiRead(await getBlob(), name, pdf, kind);
+      keep(r.transcript || '');
+      applyDraft(r, name);
+      drawFiles();
+    });
+    if (btn.isConnected) { btn.innerHTML = was; btn.classList.remove('working'); }
   };
   const addFiles = list => {
     for (const file of list) {
@@ -5339,6 +5401,17 @@ async function viewVaultEdit(id, token) {
     drawFiles();
   };
   for (const inp of [$('#vcam'), $('#vpick')]) inp.onchange = () => { addFiles([...inp.files]); inp.value = ''; };
+  for (const inp of [$('#vaicam'), $('#vaipick')].filter(Boolean)) {
+    inp.onchange = () => {
+      const file = inp.files[0];
+      inp.value = '';
+      if (!file) return;
+      addFiles([file]);
+      const f = newFiles[newFiles.length - 1];
+      if (!f || f.file !== file) return;
+      readPage(inp.previousElementSibling, async () => file, file.name, isPdf(file), t => { f.aiText = t; });
+    };
+  }
   drawFiles();
 
   const rowsOf = (sel, fields) => $$(`${sel} [data-row]`).map((r, i) => {
@@ -5349,6 +5422,11 @@ async function viewVaultEdit(id, token) {
   form.onsubmit = async ev => {
     ev.preventDefault();
     if (!kind) return toast('Pick what you’re adding first.', 'err');
+    const unchecked = $$('#vf [data-row][data-ai]').filter(r => !$('[name="ok"]', r).checked && (r.dataset.row !== 'num' || $('[name="number"]', r).value.trim()));
+    if (unchecked.length) { unchecked[0].scrollIntoView({ block: 'center' }); return toast('Tick “Checked against the page” on each part number and truck the AI filled in, or remove it.', 'err'); }
+    if ($$('#vf input, #vf textarea').some(el => !el.closest('[hidden]') && el.value.includes('[?]'))) return toast('Fix the spots the AI marked [?] first.', 'err');
+    const aic = $('#vaicheck');
+    if (!aic.hidden && !$('input', aic).checked) { aic.scrollIntoView({ block: 'center' }); return toast('Tick that you checked what the AI filled in.', 'err'); }
     const v = fd(form);
     const nums = rowsOf('#vnums', ['number', 'brand', 'note']).filter(n => n.number);
     const fits = [];
@@ -5404,9 +5482,10 @@ async function viewVaultEdit(id, token) {
       let done = 0;
       for (const nf of newFiles) {
         btn.lastChild.textContent = `Uploading ${done + 1} of ${newFiles.length}…`;
-        await vaultUpload(entryId, nf.file);
+        await vaultUpload(entryId, nf.file, nf.aiText);
         done++;
       }
+      for (const [fid, t] of readOld) if (!removeFiles.has(fid)) await q(sb.from('vault_files').update({ ai_text: t || null }).eq('id', fid));
       for (const nf of newFiles) if (nf.preview) URL.revokeObjectURL(nf.preview);
       newFiles = [];
       ok(isNew ? 'Saved to the vault' : 'Changes saved');
@@ -5418,6 +5497,8 @@ async function viewVaultEdit(id, token) {
 
 async function viewVaultCheck(_, token) {
   if (!canVerify()) return viewVault(_, token);
+  const since = new Date(Date.now() - 60 * 86400000).toISOString();
+  const asked = await q(sb.from('vault_questions').select('id, asked_by, question, answer, found, feedback, created_at').or('found.eq.false,feedback.not.is.null').gte('created_at', since).order('created_at', { ascending: false }).limit(100));
   const rows = await q(sb.from('vault_entries').select('id, kind, title, system, status, flag_note, flagged_by, created_by, updated_by, updated_at, vault_fits(year_from, year_to, make, model, engine)').neq('status', 'verified').order('updated_at', { ascending: true }).limit(500));
   if (!live(token)) return;
   rows.sort((a, b) => (a.status === 'flagged' ? 0 : 1) - (b.status === 'flagged' ? 0 : 1));
@@ -5427,13 +5508,241 @@ async function viewVaultCheck(_, token) {
         <td>${esc((r.vault_fits || []).map(fitLabel).filter(Boolean).join('; '))}</td>
         <td>${vBadge(r.status)}${r.status === 'flagged' ? `<br><span class="small">“${esc(r.flag_note)}”, ${esc(personName(r.flagged_by))}</span>` : ''}</td>
         <td>${esc(personName(r.updated_by) || personName(r.created_by))}<br><span class="muted small">${esc(fmtWhen(r.updated_at))}</span></td></tr>`).join('')}</tbody></table></div>`
-      : `<div class="empty">${icon('verified')}<b>All caught up</b>Every entry in the vault has been verified.</div>`}</section>`;
+      : `<div class="empty">${icon('verified')}<b>All caught up</b>Every entry in the vault has been verified.</div>`}</section>
+    <section class="panel"><div class="hd"><h2>${icon('brain')}Questions the vault couldn’t answer</h2><span class="muted small">Last 60 days</span></div>
+      ${asked.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Question</th><th>What happened</th><th>Asked</th></tr></thead><tbody>
+        ${asked.map(x => `<tr><td data-l="Question"><b>${esc(x.question)}</b></td>
+          <td data-l="What happened">${x.feedback ? `Marked not right: “${esc(x.feedback)}”` : 'Not in the vault'}<br><span class="muted small">${esc(String(x.answer || '').slice(0, 180))}</span></td>
+          <td data-l="Asked">${esc(personName(x.asked_by))}<br><span class="muted small">${esc(fmtWhen(x.created_at))}</span></td></tr>`).join('')}</tbody></table></div>
+        <p class="hint" style="padding:0 16px 14px">Adding what’s missing means it can answer next time.</p>`
+      : `<div class="empty">${icon('verified')}<b>Nothing missed</b>Every question in the last 60 days got an answer nobody marked wrong.</div>`}</section>`;
   $$('tr[data-id]').forEach(tr => { tr.onclick = () => { location.hash = `vitem-${tr.dataset.id}`; }; });
+}
+
+/* ---------- Vault AI: ask the vault, read a page, galaxy view ---------- */
+async function vaultAI(body) {
+  const { data, error } = await sb.functions.invoke('vault-ai', { body });
+  let msg = data?.error;
+  if (error) {
+    msg = error.message;
+    try { const j = await error.context.json(); if (j?.error) msg = j.error; } catch { /* not JSON */ }
+  }
+  if (msg === 'AI_NOT_SET_UP') msg = canVerify() ? 'The AI isn’t set up: the Claude API key is missing in Supabase (Edge Functions, Secrets).' : 'The AI isn’t turned on yet.';
+  if (msg) throw new Error(msg);
+  return data;
+}
+const sortRows = a => [...(a || [])].sort((x, y) => (x.sort ?? 0) - (y.sort ?? 0) || x.id - y.id);
+const toCard = r => ({
+  ...r, numbers: sortRows(r.vault_numbers), fits: sortRows(r.vault_fits), files: (r.vault_files || []).length,
+  first_photo: (sortRows(r.vault_files).find(f => /^image\//.test(f.mime || '')) || {}).path || null,
+});
+
+async function askVault(box, question) {
+  const head = t => `<div class="hd"><h2>${icon('brain')}${t}</h2></div>`;
+  box.innerHTML = `<section class="panel vans">${head('Asking the vault')}<div class="bd"><p class="vans-q">“${esc(question)}”</p><p class="muted" style="margin:0">Looking through the vault…</p></div></section>`;
+  let a;
+  try { a = await vaultAI({ action: 'ask', question }); }
+  catch (e) {
+    if (!box.isConnected) return;
+    box.innerHTML = `<section class="panel vans">${head('Ask the vault')}<div class="bd"><p class="vans-q">“${esc(question)}”</p><div class="vbar bad">${icon('alert')}<div>${esc(e.message)}</div></div></div></section>`;
+    return;
+  }
+  const ids = a.sources || [];
+  const rows = ids.length ? await q(sb.from('vault_entries').select('id, kind, title, system, status, codes, updated_at, vault_numbers(id, number, brand, norm, sort), vault_fits(id, year_from, year_to, make, model, engine, sort), vault_files(id, path, mime, sort)').in('id', ids)) : [];
+  const cards = ids.map(id => rows.find(r => r.id === id)).filter(Boolean).map(toCard);
+  const urls = await vaultUrls(cards.map(c => c.first_photo).filter(Boolean)).catch(() => ({}));
+  if (!box.isConnected) return;
+  let text = esc(a.answer || '');
+  for (const t of a.unmatched || []) text = text.split(esc(t)).join(`<mark class="vbadnum">${esc(t)}</mark>`);
+  text = text.replace(/\[(\d+)\]/g, (m, id) => `<a href="#vitem-${id}">[${id}]</a>`).replace(/\n/g, '<br>');
+  const flagged = cards.filter(c => c.status === 'flagged'), unchecked = cards.filter(c => c.status === 'unverified');
+  box.innerHTML = `<section class="panel vans"><div class="hd"><h2>${icon('brain')}Answer from the vault</h2><span class="tag ${a.found ? 'ok' : 'bad'}">${a.found ? 'Found in the vault' : 'Not in the vault'}</span></div><div class="bd">
+      <p class="vans-q">“${esc(question)}”</p>
+      <div class="vans-a">${text}</div>
+      ${(a.unmatched || []).length ? `<div class="vbar bad">${icon('alert')}<div><b>Check these against the entry:</b> ${a.unmatched.map(esc).join(', ')} ${a.unmatched.length === 1 ? 'is' : 'are'} in the answer but not word for word in the vault. Go by the entry, not the answer.</div></div>` : ''}
+      ${flagged.length ? `<div class="vbar bad">${icon('flag')}<div>An entry it used is flagged as wrong. Don’t rely on it until it’s checked.</div></div>` : ''}
+      ${unchecked.length ? `<div class="vbar wait">${icon('alert')}<div>Some of this comes from entries that haven’t been checked yet.</div></div>` : ''}
+      ${cards.length ? `<h3 class="vans-h">Where it came from</h3><div class="vlist">${cards.map(c => vaultCard(c, urls)).join('')}</div>` : ''}
+      <div class="row" style="margin-top:14px">${a.id ? `<button type="button" class="quiet" data-wrong>${icon('flag')}This answer isn’t right</button>` : ''}${a.found ? '' : `<a class="btn" href="#vnew">${icon('plus')}Add it to the vault</a>`}</div>
+      <p class="muted small" style="margin:10px 0 0">Answers come only from what’s in the vault. Check the entry before you rely on it.</p>
+    </div></section>`;
+  const wrong = $('[data-wrong]', box);
+  if (wrong) wrong.onclick = () => {
+    openDialog('What’s wrong with the answer?', `<form id="vqf"><div class="field"><label for="vqn">What’s wrong? <span class="muted">(optional)</span></label><textarea id="vqn" placeholder="It gave the 2015 and up filter. Ours is a 2013."></textarea></div>
+      <p class="muted small">Caleb sees this with the question, so the vault can be fixed.</p><div class="row"><button class="primary">${icon('flag')}Send it</button><button type="button" data-no>Cancel</button></div></form>`);
+    $('[data-no]', dlg).onclick = closeDialog;
+    $('#vqf', dlg).onsubmit = async ev => {
+      ev.preventDefault();
+      await busy(ev.submitter, async () => { await q(sb.rpc('vault_question_feedback', { p_id: a.id, p_note: $('#vqn', dlg).value.trim() })); closeDialog(); ok('Sent. Thanks.'); wrong.disabled = true; wrong.lastChild.textContent = 'Marked not right'; });
+    };
+  };
+}
+
+// Photos are sent to the AI as the whole page plus four zoomed quarters, so small print stays readable.
+async function aiImages(blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const W = img.naturalWidth, H = img.naturalHeight;
+    const cut = (sx, sy, sw, sh) => {
+      const sc = Math.min(1, 1568 / Math.max(sw, sh));
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(sw * sc); cv.height = Math.round(sh * sc);
+      cv.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
+      return { media_type: 'image/jpeg', data: cv.toDataURL('image/jpeg', 0.88).split(',')[1] };
+    };
+    const out = [cut(0, 0, W, H)];
+    if (Math.max(W, H) > 1900) {
+      const hw = Math.round(W * 0.56), hh = Math.round(H * 0.56);
+      for (const [x, y] of [[0, 0], [W - hw, 0], [0, H - hh], [W - hw, H - hh]]) out.push(cut(x, y, hw, hh));
+    }
+    return out;
+  } finally { URL.revokeObjectURL(url); }
+}
+const blobBase64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = () => rej(new Error('Couldn’t read the file.')); r.readAsDataURL(blob); });
+async function aiRead(blob, name, pdf, kind) {
+  if (pdf && blob.size > 10 * 1048576) throw new Error('That PDF is too big for the AI to read (over 10 MB). Split it into smaller files.');
+  const payload = pdf ? { pdf: await blobBase64(blob) } : { images: await aiImages(blob) };
+  return vaultAI({ action: 'read', kind: kind || '', name, ...payload });
+}
+
+/* Galaxy view: every entry is a dot around its system. 3D, with a switch to 2D when it gets crowded. */
+const KCOLOR = { part: '#E9A23B', diagram: '#4C9BE8', fix: '#E5534B', procedure: '#46B37C' };
+const loadScript = src => new Promise((res, rej) => {
+  if (document.querySelector(`script[data-src="${src}"]`)) return res();
+  const s = document.createElement('script');
+  s.src = src; s.dataset.src = src;
+  s.onload = res; s.onerror = () => { s.remove(); rej(new Error('Couldn’t load the galaxy view. Check the connection and try again.')); };
+  document.head.append(s);
+});
+const webglOk = () => { try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch { return false; } };
+
+async function viewVaultGalaxy(_, token) {
+  const rows = await q(sb.from('vault_entries').select('id, kind, title, system, status, vault_fits(make, model), vault_numbers(norm)').limit(5000));
+  if (!live(token)) return;
+  let mode = store.get('vaultGalaxy', '3d');
+  const can3d = webglOk();
+  if (!can3d) mode = '2d';
+  main.innerHTML = `${ph('Vault galaxy', 'Every entry is a dot, grouped around its system. Tap a dot to see what it is.',
+      `<div class="seg" id="gmode"><button type="button" data-m="3d"${can3d ? '' : ' disabled'}>3D</button><button type="button" data-m="2d">2D</button></div><a class="btn" href="#vault">${icon('brain')}Vault</a>`)}
+    <div class="galaxy" id="gal">
+      <div class="g-stage" id="gstage"></div>
+      <div class="g-labels" id="glabels"></div>
+      <div class="g-legend">${Object.entries(VKIND).map(([k, v]) => `<span><i style="background:${KCOLOR[k]}"></i>${esc(v.many)} ${rows.filter(r => r.kind === k).length}</span>`).join('')}
+        <span><i class="hub"></i>Systems</span><span class="g-note">Orange lines: same part number. Faint lines: same truck.</span></div>
+      <div class="g-card" id="gcard" hidden></div>
+    </div>`;
+  if (!rows.length) {
+    $('#gstage').innerHTML = `<div class="empty" style="color:#C9CFD6">${icon('brain')}<b>Nothing in the vault yet</b>Add entries and they show up here.</div>`;
+    return;
+  }
+  // nodes: one per system, one per entry. links: entry to its system, entries sharing a part number, entries for the same truck
+  const sysOf = r => r.system || 'No system';
+  const systems = [...new Set(rows.map(sysOf))];
+  const nodes = [
+    ...systems.map(s => ({ id: 'sys:' + s, hub: true, name: s, val: 7, count: rows.filter(r => sysOf(r) === s).length })),
+    ...rows.map(r => ({ id: r.id, name: r.title, kind: r.kind, status: r.status, system: sysOf(r), val: 2.2 })),
+  ];
+  const links = rows.map(r => ({ source: r.id, target: 'sys:' + sysOf(r), kind: 'sys' }));
+  const chain = (groups, kind) => { for (const ids of groups.values()) for (let i = 1; i < ids.length; i++) links.push({ source: ids[i - 1], target: ids[i], kind }); };
+  const byNum = new Map(), byTruck = new Map();
+  for (const r of rows) {
+    for (const n of new Set((r.vault_numbers || []).map(x => x.norm).filter(Boolean))) byNum.set(n, [...(byNum.get(n) || []), r.id]);
+    for (const t of new Set((r.vault_fits || []).map(f => [f.make, f.model].filter(Boolean).join(' ').toUpperCase()).filter(Boolean))) byTruck.set(t, [...(byTruck.get(t) || []), r.id]);
+  }
+  chain(byNum, 'part');
+  chain(byTruck, 'truck');
+
+  const stage = $('#gstage'), labels = $('#glabels'), card = $('#gcard');
+  let G = null, raf = 0;
+  const size = () => ({ w: stage.clientWidth, h: stage.clientHeight });
+  const linkColor = l => (l.kind === 'part' ? 'rgba(233,162,59,.8)' : l.kind === 'truck' ? 'rgba(150,170,230,.22)' : 'rgba(255,255,255,.16)');
+  const show = n => {
+    if (n.hub) {
+      card.innerHTML = `<b>${esc(n.name)}</b><span class="muted">${n.count} ${n.count === 1 ? 'entry' : 'entries'}</span><button type="button" class="primary" data-sys>Show them in the vault</button>`;
+      $('[data-sys]', card).onclick = () => { state.vault = { q: '', kind: '', system: n.name === 'No system' ? '' : n.name, status: '' }; location.hash = 'vault'; };
+    } else {
+      card.innerHTML = `<span class="g-kind"><i style="background:${KCOLOR[n.kind]}"></i>${esc(VKIND[n.kind]?.one || n.kind)} · ${esc(n.system)}</span><b>${esc(n.name)}</b>${vBadge(n.status)}<a class="btn primary" href="#vitem-${n.id}">Open</a>`;
+    }
+    card.hidden = false;
+  };
+  const stop = () => { cancelAnimationFrame(raf); if (G) { try { G.pauseAnimation(); G._destructor(); } catch { /* already gone */ } G = null; } stage.innerHTML = ''; labels.innerHTML = ''; };
+  let fitted = false;
+  const build = async m => {
+    stop();
+    fitted = false;
+    card.hidden = true;
+    mode = m;
+    store.set('vaultGalaxy', m);
+    $$('#gmode button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+    const data = { nodes: nodes.map(n => ({ ...n })), links: links.map(l => ({ ...l })) };
+    const { w, h } = size();
+    try {
+      if (m === '3d') {
+        await loadScript('vendor/3d-force-graph-1.80.3.min.js');
+        if (!stage.isConnected || mode !== '3d') return;
+        G = window.ForceGraph3D()(stage).width(w).height(h).backgroundColor('#0B0F26').showNavInfo(false).cooldownTime(4000)
+          .graphData(data).nodeVal('val').nodeColor(n => (n.hub ? '#FFFFFF' : KCOLOR[n.kind])).nodeOpacity(0.95)
+          .nodeLabel(n => esc(n.name)).linkColor(linkColor).linkWidth(l => (l.kind === 'part' ? 1.2 : 0)).linkOpacity(0.6)
+          .onNodeClick(n => {
+            show(n);
+            const d = 1 + 70 / Math.max(1, Math.hypot(n.x, n.y, n.z));
+            G.cameraPosition({ x: n.x * d, y: n.y * d, z: n.z * d }, n, 900);
+          })
+          .onBackgroundClick(() => { card.hidden = true; })
+          .onEngineStop(() => { if (!fitted && G) { fitted = true; G.zoomToFit(600, 40); } });
+        // names of the systems float beside their dots
+        labels.innerHTML = data.nodes.filter(n => n.hub).map(n => `<span data-hub="${esc(n.id)}">${esc(n.name)}</span>`).join('');
+        const tags = $$('span', labels).map(el => [el, data.nodes.find(n => n.id === el.dataset.hub)]);
+        const tick = () => {
+          if (!G) return;
+          for (const [el, n] of tags) {
+            if (n.x === undefined) continue;
+            const p = G.graph2ScreenCoords(n.x, n.y, n.z);
+            const on = p.x > -50 && p.y > -20 && p.x < stage.clientWidth + 50 && p.y < stage.clientHeight + 20;
+            el.style.display = on ? '' : 'none';
+            if (on) el.style.transform = `translate(${Math.round(p.x + 9)}px,${Math.round(p.y - 9)}px)`;
+          }
+          raf = requestAnimationFrame(tick);
+        };
+        raf = requestAnimationFrame(tick);
+      } else {
+        await loadScript('vendor/force-graph-1.52.1.min.js');
+        if (!stage.isConnected || mode !== '2d') return;
+        G = window.ForceGraph()(stage).width(w).height(h).backgroundColor('#0B0F26').cooldownTime(4000)
+          .graphData(data).nodeVal('val').nodeColor(n => (n.hub ? '#FFFFFF' : KCOLOR[n.kind])).nodeLabel(n => esc(n.name))
+          .linkColor(linkColor).linkWidth(l => (l.kind === 'part' ? 1.5 : 0.6))
+          .nodeCanvasObjectMode(n => (n.hub ? 'after' : undefined))
+          .nodeCanvasObject((n, ctx, scale) => {
+            const fs = 13 / scale;
+            ctx.font = `600 ${fs}px "IBM Plex Sans", Arial, sans-serif`;
+            ctx.fillStyle = '#FFFFFF';
+            ctx.textAlign = 'center';
+            ctx.fillText(n.name, n.x, n.y + 12 + fs);
+          })
+          .onNodeClick(n => { show(n); G.centerAt(n.x, n.y, 600); G.zoom(Math.max(G.zoom(), 3), 600); })
+          .onBackgroundClick(() => { card.hidden = true; })
+          .onEngineStop(() => { if (!fitted && G) { fitted = true; G.zoomToFit(600, 50); } });
+      }
+    } catch (e) {
+      stage.innerHTML = `<div class="empty" style="color:#C9CFD6">${icon('alert')}<b>The galaxy view didn’t load</b>${esc(e.message)}</div>`;
+      if (m === '3d') { toast('3D didn’t work on this screen, so it’s showing 2D.', 'err'); build('2d'); }
+    }
+  };
+  $$('#gmode button').forEach(b => { b.onclick = () => { if (b.dataset.m !== mode || !G) build(b.dataset.m); }; });
+  const resize = () => { if (G) { const { w, h } = size(); G.width(w).height(h); } };
+  window.addEventListener('resize', resize);
+  const watch = setInterval(() => {
+    if (!live(token) || !stage.isConnected) { clearInterval(watch); window.removeEventListener('resize', resize); stop(); }
+  }, 500);
+  await build(mode);
 }
 
 const ROUTES = { home: viewHome, time: viewTime, schedule: viewSchedule, scan: viewScan, inventory: viewInventory, item: viewItem, 'new-item': viewNewItem, workorders: viewWorkOrders, wo: viewWO, 'new-wo': viewNewWO, customers: viewCustomers, customer: viewCustomer, employees: viewEmployees, import: viewImport, account: viewAccount,
   'new-est': (id, token) => viewNewWO(id, token, 'estimate'), needs: viewNeeds, notes: viewNotes, note: viewNote, receiving: viewReceiving, receive: viewReceive, sales: viewSales, jobs: viewJobs, job: viewJob, invoices: viewInvoices, invoice: viewInvoice, bills: viewBills, orders: viewOrders, po: viewPO, reports: viewReports,
-  vault: viewVault, vitem: viewVaultEntry, vedit: viewVaultEdit, vnew: (_, token) => viewVaultEdit(null, token), vcheck: viewVaultCheck };
+  vault: viewVault, vitem: viewVaultEntry, vedit: viewVaultEdit, vnew: (_, token) => viewVaultEdit(null, token), vcheck: viewVaultCheck, vgalaxy: viewVaultGalaxy };
 
 /* ---------- start ---------- */
 sb.auth.onAuthStateChange(event => { if (event === 'SIGNED_OUT' && state.me) showLogin(); });
