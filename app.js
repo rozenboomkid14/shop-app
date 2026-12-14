@@ -1,7 +1,7 @@
 'use strict';
 {
 // Must match <meta name="app-version"> in index.html and the ?v= on its scripts. tests/version.py bump sets all three.
-const APP_VERSION = '2026-12-13.5';
+const APP_VERSION = '2026-12-14.1';
 const CFG = window.SHOP_CONFIG;
 const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },

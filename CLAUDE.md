@@ -49,7 +49,8 @@ setting also widens hyphens ("F - 550"). The QuickBooks-style invoice printout a
 Arial on purpose (QuickBooks look; check paper positions). Full-screen schedule (`body.tv`): no band (Caleb took it out
 2026-12-13); the logo (`.tvbar`, pre-sized `brand/logo-tv-1x/2x/3x.png` via srcset so the TV doesn't shrink the
 900px file and go jagged) sits centered in the header row from 1500px wide, 88px tall, and on its own row above
-the header when narrower. `main` is a flex column at 100dvh so the board takes whatever height is left.
+the header when narrower. `main` is a flex column at 100dvh so the board takes whatever height is left; `.sched` needs
+`align-items:stretch` there or the board shrinks to its cards' width on a wide TV (smoke6 checks 2560px).
 Caleb dislikes anything that looks like generic AI design: no gradients, rounded bubbles, emoji, or
 decoration that doesn't mean something. Write screen text in plain shop words.
 
