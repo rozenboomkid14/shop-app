@@ -9,7 +9,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Vanderbeek">
-<meta name="app-version" content="2026-12-14.1">
+<meta name="app-version" content="2026-12-14.2">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
@@ -315,6 +315,9 @@ body.busy #progress{opacity:1;animation:prog 1.6s cubic-bezier(.1,.6,.3,1) forwa
 .skel{padding:16px}
 .skel i{display:block;height:14px;border-radius:2px;margin:0 0 14px;background:#DDE1E5}
 .skel i:nth-child(3n+2){width:82%}.skel i:nth-child(3n){width:64%}
+/* 30-second refresh: swap straight to the new page (no fade) and never show the gray loading bars */
+html.quiet::view-transition-old(root),html.quiet::view-transition-new(root){animation:none}
+html.quiet .skel{visibility:hidden}
 .empty svg{display:block;width:30px;height:30px;margin:0 auto 10px;color:#A3ABB5}
 @media (max-width:640px){
   dialog,dialog.wide{width:100%;max-width:100%;margin:auto 0 0;border-radius:8px 8px 0 0;max-height:92dvh;padding-bottom:env(safe-area-inset-bottom)}
@@ -711,9 +714,9 @@ body.zv-open{overflow:hidden}
 <div id="toasts" aria-live="polite"></div>
 <div id="print-area"></div>
 
-<script src="config.js?v=2026-12-14.1"></script>
-<script src="vendor/icons.js?v=2026-12-14.1"></script>
+<script src="config.js?v=2026-12-14.2"></script>
+<script src="vendor/icons.js?v=2026-12-14.2"></script>
 <script src="vendor/supabase-2.119.2.js"></script>
-<script src="app.js?v=2026-12-14.1"></script>
+<script src="app.js?v=2026-12-14.2"></script>
 </body>
 </html>

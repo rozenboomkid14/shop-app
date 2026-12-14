@@ -1,7 +1,7 @@
 'use strict';
 {
 // Must match <meta name="app-version"> in index.html and the ?v= on its scripts. tests/version.py bump sets all three.
-const APP_VERSION = '2026-12-14.1';
+const APP_VERSION = '2026-12-14.2';
 const CFG = window.SHOP_CONFIG;
 const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
@@ -651,14 +651,18 @@ function renderShell() {
 }
 
 /* ---------- router ---------- */
-let routeToken = 0;
+let routeToken = 0, tokenSeq = 0;
 const navGroup = n => ({ item: 'inventory', 'new-item': 'inventory', wo: 'workorders', 'new-wo': 'workorders', 'new-est': 'workorders', jobs: 'workorders', job: 'workorders', customer: 'customers', invoice: 'invoices', po: 'orders', receive: 'receiving', note: 'notes', vitem: 'vault', vedit: 'vault', vnew: 'vault', vcheck: 'vault', vgalaxy: 'vault' }[n] || n);
 const STAFF_ONLY = ['import', 'new-item', 'invoices', 'invoice', 'bills', 'orders', 'po', 'reports', 'jobs', 'job', 'customers', 'customer', 'receiving', 'receive', 'sales'];
 const live = t => t === routeToken;
 function dropChannel() { if (state.channel) { sb.removeChannel(state.channel); state.channel = null; } }
-async function route() {
+// route(true) is the quiet 30-second refresh: no progress bar, scroll left alone, and if it fails the old page stays.
+async function route(quiet) {
   if (!state.me) return;
+  quiet = quiet === true; // hashchange and buttons pass an event here
+  const prev = quiet ? { token: routeToken, scan: state.scanHandler, nodes: [...main.childNodes] } : null;
   state.scanHandler = null;
+  state.refresh = null;
   if (document.body.classList.contains('tv') && !/^#?schedule$/.test(location.hash)) {
     document.body.classList.remove('tv');
     try { if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document)?.catch?.(() => {}); } catch { /* ignore */ }
@@ -671,17 +675,108 @@ async function route() {
   let name = m[1], id = m[2] ? Number(m[2]) : null;
   if (!ROUTES[name] || (name === 'employees' && !isAdmin()) || (STAFF_ONLY.includes(name) && !isStaff())) { name = 'home'; id = null; }
   $$('#nav a, #tabbar a').forEach(a => a.classList.toggle('on', a.dataset.r === navGroup(name)));
-  const token = ++routeToken;
-  document.body.classList.add('busy');
+  state.page = name;
+  const token = routeToken = ++tokenSeq;
+  if (!quiet) { document.body.classList.add('busy'); lastFresh = Date.now(); }
   if (name !== 'home' && name !== 'time') loadClock().catch(() => {});
-  try { await ROUTES[name](id, token); if (live(token)) window.scrollTo(0, 0); }
+  try { await ROUTES[name](id, token); if (live(token)) { state.drawnAt = Date.now(); if (!quiet) window.scrollTo(0, 0); } }
   catch (e) {
     console.error(e);
+    if (quiet) {
+      // Bad connection for a moment: put the page back the way it was and try again next time.
+      if (live(token)) { routeToken = prev.token; state.scanHandler = prev.scan; main.replaceChildren(...prev.nodes); }
+      return;
+    }
     if (live(token)) main.innerHTML = `<div class="panel"><div class="bd"><h2>This page didn’t load</h2><p>${esc(friendly(e))}</p><button id="rl">Try again</button></div></div>`;
     const rl = $('#rl'); if (rl) rl.onclick = route;
   } finally { if (live(token)) document.body.classList.remove('busy'); }
 }
 window.addEventListener('hashchange', route);
+
+/* ---------- keep every screen current ---------- */
+// Caleb asked 2026-12-14 for every computer and iPad to update itself every 30 seconds. The page on screen is
+// drawn again from the database in place: same tab, same scroll spot, and no flash where the browser can hold
+// the old picture while the new one loads (view transitions; older iPads just skip the gray loading bars).
+// It waits while someone is using the screen: a box open, a drag, the phone menu out, a field changed and not
+// saved, or a tap or key in the last 10 seconds. Pages where work is built up in the browser before it's saved
+// are never redrawn on their own. Every 5 minutes it also checks for a new version of the app and loads it the same way.
+const FRESH_MS = 30000, IDLE_MS = 10000, VERSION_MS = 300000;
+const HOLD_STILL = ['new-wo', 'new-est', 'new-item', 'note', 'import', 'scan', 'receive', 'vnew', 'vedit', 'vgalaxy'];
+let lastTouch = 0, lastFresh = Date.now(), lastVersionCheck = Date.now(), freshening = false;
+for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchmove', 'input']) window.addEventListener(ev, () => { lastTouch = Date.now(); }, { capture: true, passive: true });
+const typingIn = el => !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT'
+  || (el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|file|range|color|hidden)$/.test(el.type)));
+// The cursor in a text box counts as someone typing only if they've touched the screen since the page was drawn
+// (the Vault puts the cursor in its search box on its own).
+const typing = () => typingIn(document.activeElement) && lastTouch > (state.drawnAt || 0);
+// A field that no longer matches what the page drew means someone is partway through something.
+function changedField() {
+  for (const el of main.querySelectorAll('input, textarea, select')) {
+    if (el.tagName === 'SELECT') {
+      const opts = [...el.options];
+      if (el.multiple || el.size > 1) { if (opts.some(o => o.selected !== o.defaultSelected)) return el; continue; }
+      if (!opts.length) continue;
+      let d = opts.findIndex(o => o.defaultSelected);
+      if (d < 0) d = opts.findIndex(o => !o.disabled);
+      if (el.selectedIndex !== d) return el;
+    } else if (el.type === 'checkbox' || el.type === 'radio') { if (el.checked !== el.defaultChecked) return el; }
+    else if (el.type === 'file') { if (el.files?.length) return el; }
+    else if (el.value !== el.defaultValue) return el;
+  }
+  return null;
+}
+function canFreshen() {
+  return !!state.me && !freshening && !document.hidden && !dlg.open && !state.dragging
+    && !document.body.classList.contains('busy') && !app.classList.contains('drawer') && !app.classList.contains('out')
+    && !HOLD_STILL.includes(state.page) && Date.now() - lastTouch >= IDLE_MS
+    && !typing() && !changedField();
+}
+async function freshen() {
+  freshening = true;
+  lastFresh = Date.now();
+  try {
+    if (state.refresh) { await state.refresh(); return; } // the schedule and Needs done reload their own data in place
+    const x = window.scrollX, y = window.scrollY;
+    const boxes = [...main.querySelectorAll('[id]')].filter(el => el.scrollTop || el.scrollLeft).map(el => [el.id, el.scrollTop, el.scrollLeft]);
+    const redraw = async () => {
+      const before = routeToken, mine = tokenSeq + 1;
+      main.style.minHeight = main.offsetHeight + 'px'; // the page doesn't shrink and jump while it redraws
+      try { await route(true); }
+      finally {
+        main.style.minHeight = '';
+        if (routeToken !== mine && routeToken !== before) return; // someone went to another page meanwhile
+        for (const [bid, t, l] of boxes) { const el = document.getElementById(bid); if (el && main.contains(el)) { el.scrollTop = t; el.scrollLeft = l; } }
+        window.scrollTo(x, y);
+      }
+    };
+    const root = document.documentElement;
+    root.classList.add('quiet');
+    try {
+      if (document.startViewTransition) {
+        const vt = document.startViewTransition(redraw);
+        vt.ready.catch(() => {}); vt.updateCallbackDone.catch(() => {});
+        await vt.finished.catch(() => {});
+      } else await redraw();
+    } finally { root.classList.remove('quiet'); }
+  } catch (e) { console.warn('Refresh skipped:', e); }
+  finally { freshening = false; }
+}
+async function newerVersion() {
+  try {
+    const r = await fetch('index.html', { cache: 'no-store' });
+    if (!r.ok) return false;
+    const v = (await r.text()).match(/<meta name="app-version" content="([^"]+)"/)?.[1];
+    return !!v && v !== APP_VERSION;
+  } catch { return false; }
+}
+setInterval(async () => {
+  if (!canFreshen()) return;
+  if (Date.now() - lastVersionCheck >= VERSION_MS) {
+    lastVersionCheck = Date.now();
+    if (await newerVersion() && canFreshen()) { hardReload(); return; }
+  }
+  if (Date.now() - lastFresh >= FRESH_MS) freshen();
+}, 5000);
 
 /* ---------- tickets (job cards) ---------- */
 function ticket(w, day = null, drag = false) {
@@ -695,16 +790,20 @@ function ticket(w, day = null, drag = false) {
 /* L&J Transport vans, read-only, from L&J's own app (a separate business with its own database).
    L&J's van-schedule function checks this employee's sign-in with our project and sends back only the
    van number and when it goes out and comes back. Nothing here can change L&J's data. */
-async function loadLjVans(from, to) {
+let ljLast = null; // last good answer, so the 30-second refresh asks L&J at most every 2 minutes
+async function loadLjVans(from, to, maxAge = 0) {
   const cfg = CFG.ljVans;
   if (!cfg) return null;
+  if (maxAge && ljLast && ljLast.key === from + to && Date.now() - ljLast.at < maxAge) return ljLast.trips;
   try {
     const { data: { session } } = await sb.auth.getSession();
     if (!session) return null;
     const r = await fetch(cfg.url, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: cfg.key, Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ from, to }) });
     if (!r.ok) return null;
     const j = await r.json();
-    return Array.isArray(j.trips) ? j.trips : null;
+    if (!Array.isArray(j.trips)) return null;
+    ljLast = { key: from + to, at: Date.now(), trips: j.trips };
+    return j.trips;
   } catch { return null; }
 }
 const ljOnDay = (t, d) => ymd(new Date(t.out)) <= d && ymd(new Date(t.back)) >= d;
@@ -906,6 +1005,7 @@ async function viewNeeds(_, token) {
   state.channel = sb.channel('needs-' + Math.random().toString(36).slice(2))
     .on('postgres_changes', { event: '*', schema: 'public', table: 'shop_tasks' }, () => { clearTimeout(kick); kick = setTimeout(() => { if (!dlg.open && live(token)) load().catch(() => {}); }, 500); })
     .subscribe();
+  state.refresh = () => live(token) ? load() : null;
 }
 
 /* ---------- Schedule ---------- */
@@ -922,13 +1022,13 @@ async function viewSchedule(_, token) {
       <span class="seg" id="smode"><button data-m="board">${icon('board')}Board</button><button data-m="list">${icon('list')}List</button></span>
       <button id="sfull" aria-label="Full screen">${icon('fullscreen')}<span>Full screen</span></button></div></div>
     <div id="sched">${skel(6)}</div>`;
-  const load = async () => {
+  const load = async (quiet = false) => {
     const week = state.week, end = addDays(week, 6);
     const [wos, unsched, events, lj] = await Promise.all([
       loadRunning().then(() => q(sb.from('work_orders').select(WO_SEL).eq('kind', 'job').gte('scheduled_date', addDays(week, -13)).lte('scheduled_date', end).order('id'))),
       q(sb.from('work_orders').select(WO_SEL).eq('kind', 'job').is('scheduled_date', null).in('status', OPEN).order('id')),
       q(sb.from('schedule_events').select('*, customers(name)').lte('event_date', end).or(`end_date.gte.${week},and(end_date.is.null,event_date.gte.${week})`).order('start_time', { nullsFirst: true })),
-      loadLjVans(week, end),
+      loadLjVans(week, end, quiet === true ? 120000 : 0),
     ]);
     if (!live(token)) return;
     data = { week, wos: wos.filter(w => woEnd(w) >= week), unsched, events, lj };
@@ -1062,7 +1162,7 @@ async function viewSchedule(_, token) {
   let lastLoad = Date.now();
   state.tvTimer = setInterval(() => {
     tick();
-    // On a wall screen, keep the week current and refresh every 5 minutes in case live updates dropped
+    // On a wall screen, roll over to the current week (checked every 5 minutes; the 30-second refresh keeps the data current)
     if (document.body.classList.contains('tv') && !state.dragging && !dlg.open && Date.now() - lastLoad > 300000) {
       lastLoad = Date.now();
       state.week = mondayOf(todayStr());
@@ -1080,6 +1180,7 @@ async function viewSchedule(_, token) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'schedule_events' }, later)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'job_time' }, later)
     .subscribe();
+  state.refresh = () => live(token) && !state.dragging ? load(true) : null;
 }
 
 // Drag tickets with a mouse right away, or with a finger after a short press so the board can still scroll.

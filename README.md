@@ -128,6 +128,12 @@ The shop's own know-how in one place, on every iPad.
 ### L&J Transport vans
 - **Schedule:** an "L&J vans" row on the board (and in the list view) shows each L&J van's number and when it goes out and comes back, from L&J Transport's own app. It's read-only, and nothing else from L&J (customers, drivers, billing) shows here. If L&J's app can't be reached, the row is left off and the board works as usual.
 
+### Every screen keeps itself current
+- **30-second refresh:** every computer and iPad redraws the page it's on from the database every 30 seconds, in place: same page, same tab, same scroll spot, no flash. Nobody has to press reload.
+- **It waits while you're working:** not while a box is open, a job is being dragged, the phone menu is out, a field has been changed and not saved, the cursor is in a box you tapped, or the screen was touched in the last 10 seconds. New work order, new estimate, new part, receiving, notes, import, the scanner, vault editing and the galaxy view are never redrawn on their own.
+- **Bad connection:** if a refresh can't reach the database, the page stays as it was and tries again 30 seconds later.
+- **New versions:** every 5 minutes each screen checks for a new version of the app and loads it the same way (when nobody's using it), so you stay signed in on the same page.
+
 ## How it's built
 
 If you're picking this up in a new chat with Claude, start with `CLAUDE.md`: where everything lives, the permission rules, how to test (`tests/`) and how to put a fix live.

@@ -120,6 +120,8 @@ python3 tests/smoke11.py      # Vault AI: Ask, Read with AI and its checks, unan
 python3 tests/smoke12.py      # L&J vans row on the schedule (board, list, phone), and the board still works when L&J is down
 python3 tests/smoke13.py      # refresh stays signed in, page/program version mismatch repairs itself, start-error screen,
                               # libraries load on demand, every page under fast switching (office and tech)
+python3 tests/smoke14.py      # 30-second refresh: every page redraws itself, holds still while in use, survives a dropped
+                              # connection, new version loads on its own (uses Playwright's fake clock)
 python3 tests/version.py check  # version stamps agree and were bumped (see Putting a fix live)
 python3 tests/shots.py home,schedule ipad,phone   # screenshots into tests/out/; ROLE=tech for a tech, VIEW=1 for
                                                   # one screen instead of the whole page; also checks the menu fits
@@ -148,6 +150,29 @@ refresh on 2026-12-13 ("Cannot set properties of null"). If the stamps still dif
 refetches the files once and reloads. Startup only shows the sign-in page when there's no session or the
 sign-in itself failed; any other start error shows "The app didn't start" with Try again (`showStartError`).
 Camera scanner, barcode maker and CSV reader load only when used (`loadScript`, `LIB`).
+
+## 30-second refresh (Caleb asked 2026-12-14)
+
+Every screen redraws itself every 30 seconds so all computers and iPads stay current. The code is under
+"keep every screen current" right after `route()` in app.js.
+
+- `freshen()` runs `route(true)` (quiet: no progress bar, no scroll to top) inside `document.startViewTransition`,
+  so the old page stays on screen until the new one is drawn and then swaps with no fade (`html.quiet` CSS).
+  Without view transitions the gray loading bars are hidden (`html.quiet .skel`). Scroll spots of the window and of
+  any scrolled element with an id are put back.
+- Pages with their own in-place reload set `state.refresh` (schedule, Needs done); `route()` clears it on every page.
+- `canFreshen()` holds off while: a dialog is open, dragging, the phone drawer is out, the page is hidden, the
+  screen was touched in the last 10 s, the cursor is in a text box touched since the page was drawn
+  (`state.drawnAt`; the Vault focuses its own search box), or any field differs from what the page drew
+  (`changedField()`: value vs defaultValue, checked vs defaultChecked, select vs defaultSelected). A page that sets
+  a field's value in code after drawing would never refresh; smoke14 checks every page does.
+- `HOLD_STILL` lists pages never redrawn on their own (work built up in the browser before it's saved). Add new
+  pages like that there.
+- If the quiet redraw throws (bad connection), the old page's nodes, route token and scan handler are put back
+  (`tokenSeq` keeps route tokens from being reused). Views that catch their own errors show them inline until
+  the next refresh.
+- Every 5 minutes `newerVersion()` fetches `index.html` (no-store) and compares `app-version` with `APP_VERSION`;
+  if newer and the screen is idle, `hardReload()`.
 
 ## Backups
 
@@ -196,5 +221,6 @@ number and when each van goes out and comes back, nothing else.
   (`/auth/v1/user` plus an active `profiles` row) and returns `{trips: [{van, out, back}]}`.
 - Read-only: the chips (`ljChip`, class `ev-lj`) don't open anything. If L&J doesn't answer, the row is
   left off and the rest of the board works. L&J changes aren't live; the board picks them up on reload,
-  week change, or the 5-minute TV refresh.
+  week change, or the 30-second refresh, which reuses L&J's last answer for up to 2 minutes (`ljLast`) so
+  wall screens don't call L&J's function twice a minute.
 - Nothing from this project goes to L&J except the sign-in check. Don't add L&J data beyond van, out and back.
