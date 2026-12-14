@@ -21,11 +21,14 @@ connector for the database and WebFetch for the live site.
 
 ## Front end
 
-- `index.html`: all the CSS plus the page shell (top bar `#topbar` with links `#hnav`, slide-out menu
-  `#side`, bottom tab bar `#tabbar` under 1000px wide).
+- `index.html`: all the CSS plus the page shell: navy top bar `#topbar` (logo, clock, name) and the page
+  menu `#side` docked down the left (Caleb asked 2026-12-13 for every page to show there). From 1000px wide
+  it shows icons and names (212px); iPad portrait (700-999px wide and 600px+ tall) gets a 92px menu with small
+  names under the icons. Rows shrink to fit the screen height (`--items` set in `renderShell`, clamped
+  30-44px) so the whole list shows without scrolling. Phones keep the bottom tab bar `#tabbar`, and "More"
+  slides `#side` in. `--tb` (top bar height) and `--sidew` (menu width) are CSS variables.
 - `app.js`: one big function, plain JavaScript, no framework. Hash routes: `ROUTES` near the bottom maps
-  `#name` to a `viewX()` function. `NAV()` is the full menu, `HNAV()` the top-bar links (priority 1 shows
-  from 1000px, 2 from 1240px, 3 from 1600px), `STAFF_ONLY` lists routes techs can't open, `navGroup()`
+  `#name` to a `viewX()` function. `NAV()` is the menu (every page, by role), `STAFF_ONLY` lists routes techs can't open, `navGroup()`
   says which menu item lights up.
 - `config.js`: Supabase URL and the publishable key (fine to be public; RLS protects the data).
 - `vendor/`: supabase-js, JsBarcode, html5-qrcode, PapaParse, Lucide icons (`vendor/icons.js` holds only
@@ -108,7 +111,8 @@ python3 tests/smoke9.py       # My notes (typing, drawing, photos)
 python3 tests/smoke10.py      # Vault: search, entries, photo zoom, add/edit, verify and flag, tech limits
 python3 tests/smoke11.py      # Vault AI: Ask, Read with AI and its checks, unanswered questions, galaxy view 2D/3D
 python3 tests/smoke12.py      # L&J vans row on the schedule (board, list, phone), and the board still works when L&J is down
-python3 tests/shots.py home,schedule ipad,phone   # screenshots into tests/out/; ROLE=tech for a tech
+python3 tests/shots.py home,schedule ipad,phone   # screenshots into tests/out/; ROLE=tech for a tech, VIEW=1 for
+                                                  # one screen instead of the whole page; also checks the menu fits
 ```
 
 Each prints `ERRORS: none` when it passes. Run them all before pushing, and look at screenshots after

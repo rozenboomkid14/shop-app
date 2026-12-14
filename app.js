@@ -604,25 +604,20 @@ const NAV = () => [
   ...(isStaff() ? [['import', 'Import', 'import']] : []),
   ['account', 'Account', 'account'],
 ];
-const HNAV = () => isStaff()
-  ? [['home', 'Dashboard', 1], ['schedule', 'Schedule', 1], ['workorders', 'Work orders', 1], ['invoices', 'Invoices', 1], ['inventory', 'Inventory', 1],
-     ['needs', 'Needs done', 2], ['vault', 'Vault', 2], ['orders', 'Parts orders', 2], ['customers', 'Customers', 2], ['receiving', 'Receiving', 3], ['bills', 'Bills', 3], ['reports', 'Reports', 3]]
-  : [['home', 'Dashboard', 1], ['schedule', 'Schedule', 1], ['workorders', 'Work orders', 1], ['vault', 'Vault', 1], ['needs', 'Needs done', 1], ['time', 'Time clock', 1],
-     ['inventory', 'Inventory', 2], ['scan', 'Scan', 2], ['notes', 'My notes', 3]];
 function renderShell() {
   app.classList.remove('out', 'drawer');
   $('#side').hidden = $('#topbar').hidden = $('#tabbar').hidden = false;
-  $('#nav').innerHTML = NAV().map(n => n ? `<a href="#${n[0]}" data-r="${n[0]}">${icon(n[2])}${n[1]}</a>` : '<hr>').join('');
-  $('#hnav').innerHTML = HNAV().map(([r, label, p]) => `<a href="#${r}" data-r="${r}" class="p${p}">${label}</a>`).join('')
-    + `<button type="button" id="hmore" aria-label="More pages" aria-expanded="false">${icon('menu')}More</button>`;
-  $('#hmore').onclick = () => { app.classList.toggle('drawer'); $('#hmore').setAttribute('aria-expanded', app.classList.contains('drawer')); };
+  const nav = NAV();
+  $('#nav').innerHTML = nav.map(n => n ? `<a href="#${n[0]}" data-r="${n[0]}">${icon(n[2])}<span>${n[1]}</span></a>` : '<hr>').join('');
+  // Menu rows shrink to fit the screen height (see the frame CSS); a divider counts as half a row.
+  $('#nav').style.setProperty('--items', nav.filter(Boolean).length + nav.filter(n => !n).length * 0.5);
   $('#me').innerHTML = `<b>${esc(state.me.full_name)}</b><span>${esc(ROLE[state.me.role])}</span>`;
   $('#who2').textContent = state.me.full_name;
   renderChip();
   $('#tabbar').innerHTML = [['home', 'Dashboard', 'dashboard'], ['schedule', 'Schedule', 'schedule'], ['workorders', 'Jobs', 'workorders'], ['scan', 'Scan', 'scan']]
     .map(n => `<a href="#${n[0]}" data-r="${n[0]}">${icon(n[2])}${n[1]}</a>`).join('') + `<button id="more">${icon('menu')}More</button>`;
   $('#more').onclick = () => app.classList.toggle('drawer');
-  $('#scrim').onclick = () => { app.classList.remove('drawer'); $('#hmore')?.setAttribute('aria-expanded', 'false'); };
+  $('#scrim').onclick = () => app.classList.remove('drawer');
 }
 
 /* ---------- router ---------- */
@@ -640,13 +635,12 @@ async function route() {
   }
   dropChannel();
   app.classList.remove('drawer');
-  $('#hmore')?.setAttribute('aria-expanded', 'false');
   if (dlg.open) closeDialog();
   const h = decodeURIComponent(location.hash.slice(1)) || 'home';
   const m = h.match(/^(.*?)(?:-(\d+))?$/);
   let name = m[1], id = m[2] ? Number(m[2]) : null;
   if (!ROUTES[name] || (name === 'employees' && !isAdmin()) || (STAFF_ONLY.includes(name) && !isStaff())) { name = 'home'; id = null; }
-  $$('#nav a, #tabbar a, #hnav a').forEach(a => a.classList.toggle('on', a.dataset.r === navGroup(name)));
+  $$('#nav a, #tabbar a').forEach(a => a.classList.toggle('on', a.dataset.r === navGroup(name)));
   const token = ++routeToken;
   document.body.classList.add('busy');
   if (name !== 'home' && name !== 'time') loadClock().catch(() => {});

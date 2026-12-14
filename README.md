@@ -107,7 +107,7 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
 - **Look:** Archivo type throughout (narrow for headings and buttons, regular for reading), buttons with a firmer edge, and a one-row schedule toolbar.
 
 ### Phase 7: Flag fleet look
-- **Look:** navy bar across the top with the main pages and a red stripe under it; "More" opens the full menu. iPad portrait and phones keep the tab bar along the bottom.
+- **Look:** navy bar across the top with a red stripe under it, and every page listed down the left side (a narrow menu with small names on iPad portrait). Phones keep the tab bar along the bottom, with "More" for the full menu.
 - **Type:** Big Shoulders for headings and big numbers, IBM Plex Sans for everything else (both hosted with the app). Square corners, flat buttons, navy heading bars on panels.
 - **Dashboard:** the date and scan box sit in a navy block beside the trucks photo. Office to-do reads like a ledger and only shows for admin and office; the database also refuses money data (invoices, payments, bills, parts orders, money reports) to techs.
 

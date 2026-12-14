@@ -231,9 +231,13 @@ with sync_playwright() as p:
         ctx, pg = login(b, vw, name, name == 'phone')
         for h in pages:
             ev(pg, 'home', 200); ev(pg, h, 900)
-            pg.screenshot(path=f'{OUT}/v-{os.environ.get("ROLE","admin")}-{name}-{h}.png', full_page=True)
-            ov = pg.evaluate("(() => { const n = document.querySelector('#hnav'); return n && n.offsetParent ? [n.scrollWidth, n.clientWidth] : null })()")
-            if ov and ov[0] > ov[1] + 1: errors.append(f'{name} {h}: top bar links cut off {ov}')
+            pg.screenshot(path=f'{OUT}/v-{os.environ.get("ROLE","admin")}-{name}-{h}.png', full_page=not os.environ.get('VIEW'))
+            # Left menu (iPad and computer): every page fits without scrolling and nothing sits under it
+            ov = pg.evaluate("""(() => { const s = document.querySelector('#side'), m = document.querySelector('main');
+              if (getComputedStyle(s).visibility !== 'visible' || document.querySelector('#app').classList.contains('drawer')) return null;
+              const r = s.getBoundingClientRect(); return [s.scrollHeight, s.clientHeight, Math.round(r.right), Math.round(m.getBoundingClientRect().left)] })()""")
+            if ov and ov[0] > ov[1] + 1: errors.append(f'{name} {h}: menu does not fit the screen {ov}')
+            if ov and ov[3] < ov[2]: errors.append(f'{name} {h}: page sits under the menu {ov}')
         ctx.close()
     b.close()
 srv.shutdown()
