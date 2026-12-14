@@ -1,5 +1,7 @@
 'use strict';
 {
+// Must match <meta name="app-version"> in index.html and the ?v= on its scripts. tests/version.py bump sets all three.
+const APP_VERSION = '2026-12-13.4';
 const CFG = window.SHOP_CONFIG;
 const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
@@ -167,6 +169,22 @@ function confirmBox(title, msg, okLabel = 'OK', danger = false) {
   });
 }
 
+/* ---------- libraries loaded only when needed (camera scanner, barcodes, CSV, galaxy) ---------- */
+const scriptLoads = new Map();
+function loadScript(src, what = 'this part of the app') {
+  if (!scriptLoads.has(src)) {
+    scriptLoads.set(src, new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = src; s.async = true;
+      s.onload = () => res();
+      s.onerror = () => { s.remove(); scriptLoads.delete(src); rej(new Error(`Couldn’t load ${what}. Check the connection and try again.`)); };
+      document.head.append(s);
+    }));
+  }
+  return scriptLoads.get(src);
+}
+const LIB = { scanner: 'vendor/html5-qrcode-2.3.8.min.js', barcode: 'vendor/jsbarcode-3.12.3.min.js', csv: 'vendor/papaparse-5.7.1.min.js' };
+
 /* ---------- camera and hardware scanners ---------- */
 function cameraScan() {
   return new Promise(resolve => {
@@ -182,6 +200,10 @@ function cameraScan() {
     };
     openDialog('Scan with camera', `<div id="cam" class="cam"></div><p class="muted small" id="camhelp" style="margin-top:10px">Hold the barcode about 6 inches from the camera.</p>`,
       { onClose: () => finish(null) });
+    (async () => {
+    try { await loadScript(LIB.scanner, 'the camera scanner'); }
+    catch (e) { const help = $('#camhelp'); if (help) help.textContent = e.message; return; }
+    if (done || !$('#cam')) return;
     try {
       const F = window.Html5QrcodeSupportedFormats;
       scanner = new window.Html5Qrcode('cam', {
@@ -203,6 +225,7 @@ function cameraScan() {
       const help = $('#camhelp');
       if (help) help.textContent = 'This device can’t scan with its camera. Type the code instead.';
     }
+    })();
   });
 }
 // Bluetooth/USB scanners type fast and finish with Enter. Catch that anywhere a text box isn't focused.
@@ -253,7 +276,8 @@ function labelHtml(l, showPrice) {
     <div class="l-desc">${esc(l.description || '')}</div>${barcodeSvg(l.code)}
     <div class="l-bot"><span>${esc(l.code)}</span><span>${l.bin ? 'Bin ' + esc(l.bin) : ''}</span></div></div>`;
 }
-function printLabels(list, showPrice) {
+async function printLabels(list, showPrice) {
+  await loadScript(LIB.barcode, 'the barcode maker');
   const size = LABELS[store.get('labelSize', '2.25x1.25')] || LABELS['2.25x1.25'];
   const page = size.sheet
     ? '@page{size:letter;margin:0.5in 0.19in}#print-area .sheet{display:grid;grid-template-columns:repeat(3,2.625in);column-gap:0.125in;grid-auto-rows:1in}'
@@ -270,6 +294,7 @@ function printLabels(list, showPrice) {
   setTimeout(() => window.print(), 150);
 }
 async function labelDialog(item) {
+  loadScript(LIB.barcode, 'the barcode maker').catch(() => {}); // ready before Print is pressed
   const codes = (item.item_barcodes && item.item_barcodes.length)
     ? [...item.item_barcodes]
     : await q(sb.from('item_barcodes').select('barcode, kind').eq('item_id', item.id));
@@ -288,7 +313,7 @@ async function labelDialog(item) {
     store.set('labelPrice', f.price.checked);
     const copies = Math.max(1, Math.min(500, Number(f.copies.value) || 1));
     closeDialog();
-    printLabels([{ code: f.code.value, part_number: item.part_number, description: item.description, bin: item.bin, retail: item.retail, copies }], f.price.checked);
+    printLabels([{ code: f.code.value, part_number: item.part_number, description: item.description, bin: item.bin, retail: item.retail, copies }], f.price.checked).catch(fail);
   };
 }
 
@@ -580,8 +605,13 @@ async function enter(session) {
     return showLogin('This login isn’t set up as an active employee. Ask the shop admin.');
   }
   state.me = me;
-  await Promise.all([loadLookups(), loadClock()]);
-  renderShell();
+  try {
+    await Promise.all([loadLookups(), loadClock()]);
+    renderShell();
+  } catch (e) {
+    state.me = null;
+    throw e;
+  }
   route();
 }
 async function loadLookups() {
@@ -605,8 +635,6 @@ const NAV = () => [
   ['account', 'Account', 'account'],
 ];
 function renderShell() {
-  app.classList.remove('out', 'drawer');
-  $('#side').hidden = $('#topbar').hidden = $('#tabbar').hidden = false;
   const nav = NAV();
   $('#nav').innerHTML = nav.map(n => n ? `<a href="#${n[0]}" data-r="${n[0]}">${icon(n[2])}<span>${n[1]}</span></a>` : '<hr>').join('');
   // Menu rows shrink to fit the screen height (see the frame CSS); a divider counts as half a row.
@@ -618,6 +646,8 @@ function renderShell() {
     .map(n => `<a href="#${n[0]}" data-r="${n[0]}">${icon(n[2])}${n[1]}</a>`).join('') + `<button id="more">${icon('menu')}More</button>`;
   $('#more').onclick = () => app.classList.toggle('drawer');
   $('#scrim').onclick = () => app.classList.remove('drawer');
+  app.classList.remove('out', 'drawer');
+  for (const id of ['#side', '#topbar', '#tabbar']) { const el = $(id); if (el) el.hidden = false; }
 }
 
 /* ---------- router ---------- */
@@ -725,7 +755,7 @@ async function viewHome(_, token) {
     office.toOrder && ['waiting', '#orders', `<span>Special-order ${office.toOrder === 1 ? 'part' : 'parts'} to order</span><b>${office.toOrder}</b>`],
     office.billsDue > 0.004 && ['bills', '#bills', `<span>Vendor bills due this week</span><b>${money(office.billsDue)}</b>`],
   ].filter(Boolean) : null;
-  main.innerHTML = `<section class="dash-top"><img src="brand/trucks-band.jpg" alt="Vanderbeek service trucks lined up outside the shop" width="1800" height="839"><div class="in">
+  main.innerHTML = `<section class="dash-top"><img src="brand/trucks-band.webp" alt="Vanderbeek service trucks lined up outside the shop" width="1400" height="653"><div class="in">
       <div class="when"><h1>${esc(fmtDay(t, { weekday: 'long', month: 'long', day: 'numeric' }))}</h1>
       <p>${plural(todays.length, 'job', 'jobs')} on the board${myCount ? `, ${myCount} yours` : ''}.${isStaff() ? ` ${plural(onClock, 'person', 'people')} on the clock.` : ''}</p></div>
       <form id="hscan" class="scanbox"><input id="hcode" placeholder="Scan or type a barcode or part number" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search" aria-label="Barcode or part number" data-search><button class="primary">Look up</button><button type="button" id="hcam" class="icon-only" aria-label="Scan with camera">${icon('camera')}</button></form></div></section>
@@ -1579,6 +1609,7 @@ async function viewNewWO(customerId, token, kind = 'job') {
     if (u) { await loadUnits(); $('#wunit').value = u.id; }
   });
   await loadUnits();
+  if (!live(token)) return;
   $('#wf').onsubmit = async e => {
     e.preventDefault();
     if (!customer) { toast('Choose a customer first', 'err'); return; }
@@ -2095,7 +2126,7 @@ async function viewNote(id, token) {
     await drawPhotos();
   });
   await drawPhotos();
-  if (noteEmpty(n) && finePointer()) $('#nt').focus();
+  if (live(token) && noteEmpty(n) && finePointer()) $('#nt')?.focus();
 }
 
 /* ---------- Receiving: deliveries from vendors ---------- */
@@ -2706,10 +2737,10 @@ async function viewImport(_, token) {
       <section class="panel"><div class="hd"><h2>Unpaid vendor bills</h2></div><div class="bd"><ol class="steps"><li>Open Reports, then Vendors &amp; Payables, then A/P Aging Detail.</li><li>Set the date to today.</li><li>Choose Excel, then Create New Worksheet, and pick “Create a comma separated values (.csv) file”.</li><li>Choose that file here.</li></ol>
         <input type="file" id="fopenbill" accept=".csv,text/csv" aria-label="A/P aging detail file"></div></section></div>
     <div id="imp"></div>`;
-  $('#fitems').onchange = e => { const f = e.target.files[0]; if (f) parseCsv(f, 'items'); };
-  $('#fcust').onchange = e => { const f = e.target.files[0]; if (f) parseCsv(f, 'customers'); };
-  $('#fopeninv').onchange = e => { const f = e.target.files[0]; if (f) parseOpen(f, 'invoices'); };
-  $('#fopenbill').onchange = e => { const f = e.target.files[0]; if (f) parseOpen(f, 'bills'); };
+  $('#fitems').onchange = e => { const f = e.target.files[0]; if (f) parseCsv(f, 'items').catch(fail); };
+  $('#fcust').onchange = e => { const f = e.target.files[0]; if (f) parseCsv(f, 'customers').catch(fail); };
+  $('#fopeninv').onchange = e => { const f = e.target.files[0]; if (f) parseOpen(f, 'invoices').catch(fail); };
+  $('#fopenbill').onchange = e => { const f = e.target.files[0]; if (f) parseOpen(f, 'bills').catch(fail); };
 }
 
 /* Open balances from QuickBooks aging reports */
@@ -2743,7 +2774,8 @@ const qbDate = s => {
   return `${y}-${String(m[1]).padStart(2, '0')}-${String(m[2]).padStart(2, '0')}`;
 };
 const qbMoney = s => { const t = String(s ?? '').trim(); if (!t) return null; const neg = /^\(.*\)$/.test(t) || /^-/.test(t); const n = num(t.replace(/[^0-9.]/g, '')); return n === null ? null : neg ? -n : n; };
-function parseOpen(file, kind) {
+async function parseOpen(file, kind) {
+  await loadScript(LIB.csv, 'the spreadsheet reader');
   window.Papa.parse(file, {
     header: false, skipEmptyLines: 'greedy',
     complete: res => {
@@ -2835,7 +2867,8 @@ function openImportScreen(kind, data, headers) {
   draw();
   box.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
-function parseCsv(file, kind) {
+async function parseCsv(file, kind) {
+  await loadScript(LIB.csv, 'the spreadsheet reader');
   window.Papa.parse(file, {
     header: true, skipEmptyLines: 'greedy', transformHeader: h => String(h).trim(),
     complete: res => {
@@ -5157,7 +5190,7 @@ async function viewVault(_, token) {
   $('#vsys').onchange = e => { f.system = e.target.value; go(); };
   $('#vst').onchange = e => { f.status = e.target.value; go(); };
   await run();
-  if (finePointer() && !f.q) $('#vq').focus();
+  if (live(token) && finePointer() && !f.q) $('#vq')?.focus();
 }
 
 async function viewVaultEntry(id, token) {
@@ -5629,13 +5662,6 @@ async function aiRead(blob, name, pdf, kind) {
 
 /* Galaxy view: every entry is a dot around its system. 3D, with a switch to 2D when it gets crowded. */
 const KCOLOR = { part: '#E9A23B', diagram: '#4C9BE8', fix: '#E5534B', procedure: '#46B37C' };
-const loadScript = src => new Promise((res, rej) => {
-  if (document.querySelector(`script[data-src="${src}"]`)) return res();
-  const s = document.createElement('script');
-  s.src = src; s.dataset.src = src;
-  s.onload = res; s.onerror = () => { s.remove(); rej(new Error('Couldn’t load the galaxy view. Check the connection and try again.')); };
-  document.head.append(s);
-});
 const webglOk = () => { try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch { return false; } };
 
 async function viewVaultGalaxy(_, token) {
@@ -5700,7 +5726,7 @@ async function viewVaultGalaxy(_, token) {
     const { w, h } = size();
     try {
       if (m === '3d') {
-        await loadScript('vendor/3d-force-graph-1.80.3.min.js');
+        await loadScript('vendor/3d-force-graph-1.80.3.min.js', 'the galaxy view');
         if (!stage.isConnected || mode !== '3d') return;
         G = window.ForceGraph3D()(stage).width(w).height(h).backgroundColor('#0B0F26').showNavInfo(false).cooldownTime(4000)
           .graphData(data).nodeVal('val').nodeColor(n => (n.hub ? '#FFFFFF' : KCOLOR[n.kind])).nodeOpacity(0.95)
@@ -5728,7 +5754,7 @@ async function viewVaultGalaxy(_, token) {
         };
         raf = requestAnimationFrame(tick);
       } else {
-        await loadScript('vendor/force-graph-1.52.1.min.js');
+        await loadScript('vendor/force-graph-1.52.1.min.js', 'the galaxy view');
         if (!stage.isConnected || mode !== '2d') return;
         G = window.ForceGraph()(stage).width(w).height(h).backgroundColor('#0B0F26').cooldownTime(4000)
           .graphData(data).nodeVal('val').nodeColor(n => (n.hub ? '#FFFFFF' : KCOLOR[n.kind])).nodeLabel(n => esc(n.name))
@@ -5764,14 +5790,66 @@ const ROUTES = { home: viewHome, time: viewTime, schedule: viewSchedule, scan: v
   vault: viewVault, vitem: viewVaultEntry, vedit: viewVaultEdit, vnew: (_, token) => viewVaultEdit(null, token), vcheck: viewVaultCheck, vgalaxy: viewVaultGalaxy };
 
 /* ---------- start ---------- */
+// After an update the browser can hold the new index.html with an old app.js (or the other way round).
+// The two then don't fit and the app breaks. If the versions differ, refresh both from the server once.
+async function versionsMatch() {
+  const htmlV = document.querySelector('meta[name="app-version"]')?.content || '';
+  if (htmlV === APP_VERSION) { try { sessionStorage.removeItem('shop.healed'); } catch { /* private mode */ } return true; }
+  const key = `${htmlV}|${APP_VERSION}`;
+  let tried = null;
+  try { tried = sessionStorage.getItem('shop.healed'); sessionStorage.setItem('shop.healed', key); } catch { /* private mode */ }
+  if (tried === key) return true; // already refreshed once for this pair; carry on rather than loop
+  main.innerHTML = '<p class="muted">Getting the newest version…</p>';
+  await Promise.all(['./', 'index.html', 'config.js', 'app.js', 'vendor/icons.js']
+    .map(u => fetch(u, { cache: 'reload' }).catch(() => {})));
+  location.reload();
+  return false;
+}
+async function hardReload() {
+  try { sessionStorage.removeItem('shop.healed'); } catch { /* private mode */ }
+  await Promise.all(['./', 'index.html', `config.js?v=${APP_VERSION}`, `app.js?v=${APP_VERSION}`, 'app.js'].map(u => fetch(u, { cache: 'reload' }).catch(() => {})));
+  location.reload();
+}
+// Something other than the login went wrong while starting: keep the login, offer a retry.
+function showStartError(e) {
+  app.classList.add('out');
+  $('#side').hidden = $('#topbar').hidden = $('#tabbar').hidden = true;
+  main.innerHTML = `<div class="starterr"><div class="tape" aria-hidden="true"></div><div class="in">
+    <img class="login-logo" src="brand/logo.webp" alt="Vanderbeek Truck Accessories" width="900" height="396">
+    <h1>The app didn’t start</h1><p>${esc(friendly(e))}</p><p class="muted">You’re still signed in. This is usually a bad connection or an update still arriving.</p>
+    <div class="row"><button class="primary" id="sretry">Try again</button><button class="quiet" id="sout">Sign out</button></div></div></div>`;
+  $('#sretry').onclick = () => { $('#sretry').disabled = true; hardReload(); };
+  $('#sout').onclick = async () => { await sb.auth.signOut().catch(() => {}); showLogin(); };
+}
+const isAuthError = e => /jwt|token|session|not authenticated|invalid claim|refresh/i.test(String(e?.message || e)) || e?.status === 401;
+// Errors nobody caught: say so instead of failing silently. Only our own code, and not more than one a few seconds.
+{
+  let lastShown = 0;
+  const report = err => {
+    if (!state.me || !err) return;
+    const stack = String(err.stack || '');
+    if (stack && !stack.includes('app.js')) return;
+    if (Date.now() - lastShown < 4000) return;
+    lastShown = Date.now();
+    toast(`Something went wrong: ${friendly(err)} If it keeps happening, reload the page.`, 'err');
+  };
+  window.addEventListener('error', e => report(e.error));
+  window.addEventListener('unhandledrejection', e => report(e.reason));
+}
 sb.auth.onAuthStateChange(event => { if (event === 'SIGNED_OUT' && state.me) showLogin(); });
 (async () => {
+  if (!await versionsMatch()) return;
+  let session = null;
   try {
-    const { data: { session } } = await sb.auth.getSession();
-    if (session) await enter(session); else await showLogin();
+    ({ data: { session } } = await sb.auth.getSession());
+  } catch (e) { console.error(e); }
+  if (!session) { await showLogin(); return; }
+  try {
+    await enter(session);
   } catch (e) {
     console.error(e);
-    await showLogin(friendly(e));
+    if (isAuthError(e)) { await sb.auth.signOut().catch(() => {}); await showLogin('Your sign-in ran out. Sign in again.'); }
+    else showStartError(e);
   }
 })();
 }

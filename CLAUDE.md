@@ -115,6 +115,9 @@ python3 tests/smoke9.py       # My notes (typing, drawing, photos)
 python3 tests/smoke10.py      # Vault: search, entries, photo zoom, add/edit, verify and flag, tech limits
 python3 tests/smoke11.py      # Vault AI: Ask, Read with AI and its checks, unanswered questions, galaxy view 2D/3D
 python3 tests/smoke12.py      # L&J vans row on the schedule (board, list, phone), and the board still works when L&J is down
+python3 tests/smoke13.py      # refresh stays signed in, page/program version mismatch repairs itself, start-error screen,
+                              # libraries load on demand, every page under fast switching (office and tech)
+python3 tests/version.py check  # version stamps agree and were bumped (see Putting a fix live)
 python3 tests/shots.py home,schedule ipad,phone   # screenshots into tests/out/; ROLE=tech for a tech, VIEW=1 for
                                                   # one screen instead of the whole page; also checks the menu fits
 ```
@@ -126,10 +129,22 @@ any change to the look.
 
 ```
 git pull --ff-only origin main    # Caleb's GitHub Pages settings sometimes add commits
+python3 tests/version.py bump     # every push that changes index.html, app.js, config.js or vendor/icons.js
 git add -A && git commit -m "..." && git push origin main
+gh api "repos/rozenboomkid14/shop-app/actions/runs?per_page=1" --jq '.workflow_runs[0] | [.head_sha[0:7], .status, .conclusion]'
 ```
 
-GitHub Pages is usually live within a couple of minutes. iPads may need a reload to drop the old files.
+GitHub Pages is usually live within a couple of minutes. Check the run: on 2026-12-13 one deploy failed on GitHub's
+side ("Deployment failed, try again later") and the site stayed on the old version; the next push fixed it (or
+re-run the failed job).
+
+Version stamp: `index.html` has `<meta name="app-version">` and loads `config.js`, `vendor/icons.js` and `app.js`
+with the same `?v=`; `app.js` has `APP_VERSION`. GitHub Pages caches every file for 10 minutes on its own, so
+without the stamp a browser could run the new page with the old app.js. That is what signed Caleb out on every
+refresh on 2026-12-13 ("Cannot set properties of null"). If the stamps still differ at start, `versionsMatch()`
+refetches the files once and reloads. Startup only shows the sign-in page when there's no session or the
+sign-in itself failed; any other start error shows "The app didn't start" with Try again (`showStartError`).
+Camera scanner, barcode maker and CSV reader load only when used (`loadScript`, `LIB`).
 
 ## Backups
 
