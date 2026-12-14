@@ -46,8 +46,10 @@ Font: Inter everywhere (Caleb asked 2026-12-13), hosted in `fonts/inter-latin-va
 plus optical sizes). `--disp` (headings, big numbers, weight 700), `--cond` (buttons, labels, job cards) and
 `--sans` (reading) all point at it. Fixed-width digits only on `.num`, totals and big numbers: Inter's tabular
 setting also widens hyphens ("F - 550"). The QuickBooks-style invoice printout and the voucher checks stay in
-Arial on purpose (QuickBooks look; check paper positions). Full-screen schedule (`body.tv`) shows a navy band
-with the logo centered (`.tvbar`).
+Arial on purpose (QuickBooks look; check paper positions). Full-screen schedule (`body.tv`): no band (Caleb took it out
+2026-12-13); the logo (`.tvbar`, pre-sized `brand/logo-tv-1x/2x/3x.png` via srcset so the TV doesn't shrink the
+900px file and go jagged) sits centered in the header row from 1500px wide, 88px tall, and on its own row above
+the header when narrower. `main` is a flex column at 100dvh so the board takes whatever height is left.
 Caleb dislikes anything that looks like generic AI design: no gradients, rounded bubbles, emoji, or
 decoration that doesn't mean something. Write screen text in plain shop words.
 

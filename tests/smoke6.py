@@ -234,12 +234,28 @@ with sync_playwright() as p:
     pg.screenshot(path=_os.path.join(OUT, 's-ipad-justme.png'), full_page=True)
     pg.click('#swho [data-w=all]'); pg.wait_for_timeout(300)
     pg.click('#sfull'); pg.wait_for_timeout(500)
-    need(pg.evaluate("document.body.classList.contains('tv')") and not pg.is_visible('#topbar') and pg.is_visible('#tvclock') and not pg.is_visible('.tray') and 'Exit full screen' in pg.inner_text('#sfull'), 'full screen wrong')
+    need(pg.evaluate("document.body.classList.contains('tv')") and not pg.is_visible('#topbar') and pg.is_visible('#tvclock') and not pg.is_visible('.tray') and 'Exit full screen' == pg.get_attribute('#sfull', 'aria-label'), 'full screen wrong')
     print('TV CLOCK:', pg.inner_text('#tvclock'))
     pg.screenshot(path=_os.path.join(OUT, 's-ipad-tv.png'))
-    pg.set_viewport_size({'width': 1920, 'height': 1080}); pg.wait_for_timeout(300); pg.screenshot(path=_os.path.join(OUT, 's-tv-1080.png'))
-    tv = pg.evaluate("[!!document.querySelector('.tvbar img')?.offsetParent, document.documentElement.scrollHeight, innerHeight, document.querySelector('main').getBoundingClientRect().bottom]"); need(tv[0] and tv[1] <= tv[2] + 1, f'full screen: logo missing or page scrolls {tv}')
-    lg = pg.evaluate("(() => { const r = document.querySelector('.tvbar img').getBoundingClientRect(); return Math.abs(r.left + r.width / 2 - innerWidth / 2) })()"); need(lg < 2, f'logo not centered {lg}'); pg.set_viewport_size({'width': 1180, 'height': 820})
+    # Full screen at TV and iPad sizes: no navy band, logo centered and clear of the buttons, board fills the screen
+    for (w, h, shot) in ((1920, 1080, 's-tv-1080.png'), (1366, 1024, 's-tv-1366.png'), (1180, 820, 's-ipad-tv.png')):
+        pg.set_viewport_size({'width': w, 'height': h}); pg.wait_for_timeout(400); pg.screenshot(path=_os.path.join(OUT, shot))
+        m = pg.evaluate("""(() => { const img = document.querySelector('.tvbar img'), bar = document.querySelector('.tvbar'); const r = img.getBoundingClientRect();
+          const boxes = [...document.querySelectorAll('.shead .ph, .shead #stool > *')].filter(e => e.offsetParent && e.className !== 'grow').map(e => e.getBoundingClientRect());
+          const hit = boxes.some(b => b.width && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top);
+          const board = document.querySelector('.board').getBoundingClientRect();
+          return { shown: !!img.offsetParent, h: Math.round(r.height), off: Math.abs(r.left + r.width / 2 - innerWidth / 2), hit,
+                   bg: getComputedStyle(bar).backgroundColor, scroll: document.documentElement.scrollHeight - innerHeight, gap: Math.round(innerHeight - board.bottom),
+                   src: img.currentSrc.split('/').pop() } })()""")
+        need(m['shown'] and m['off'] < 2, f'{w}x{h} full screen: logo missing or off center {m}')
+        need(m['h'] >= (88 if w >= 1500 else 72), f'{w}x{h} full screen: logo too small {m}')
+        need(not m['hit'], f'{w}x{h} full screen: logo overlaps the header buttons {m}')
+        need(m['bg'] in ('rgba(0, 0, 0, 0)', 'transparent'), f'{w}x{h} full screen: band still has a background {m}')
+        need(m['scroll'] <= 1 and m['gap'] <= 30, f'{w}x{h} full screen: board does not fill the screen {m}')
+        need(m['src'].startswith('logo-tv-'), f'{w}x{h} full screen: not using the sized logo {m}')
+        spread = pg.evaluate("(() => { const c = [...document.querySelectorAll('.shead #stool > *')].filter(e => e.offsetParent && e.getBoundingClientRect().width).map(e => { const r = e.getBoundingClientRect(); return r.top + r.height / 2 }); return Math.round(Math.max(...c) - Math.min(...c)) })()")
+        need(spread < 12, f'{w}x{h} full screen: header buttons wrap onto a second row (spread {spread}px)')
+    pg.set_viewport_size({'width': 1180, 'height': 820})
     pg.click('#sfull'); pg.wait_for_timeout(400); need(not pg.evaluate("document.body.classList.contains('tv')") and pg.is_visible('#topbar'), 'exit full screen wrong')
     pg.click('#sfull'); pg.wait_for_timeout(300); ev(pg, 'home', 400); need(not pg.evaluate("document.body.classList.contains('tv')"), 'tv mode stuck after leaving')
     # needs done

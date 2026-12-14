@@ -9,7 +9,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Vanderbeek">
-<meta name="app-version" content="2026-12-13.4">
+<meta name="app-version" content="2026-12-13.5">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
@@ -538,20 +538,32 @@ fieldset.addr legend{font:700 14.5px/1 var(--cond);color:var(--ink);padding:0 6p
 .tvclock{display:none}
 body.tv .side,body.tv .topbar,body.tv .tabbar,body.tv .scrim{display:none!important}
 body.tv .app{display:block}
-body.tv main{max-width:none;margin:0;width:100%;padding:12px 18px 14px}
+/* Full screen fills the window exactly: header rows take what they need, the board gets the rest */
+body.tv main{max-width:none;margin:0;width:100%;padding:12px 18px 14px;height:100vh;height:100dvh;display:flex;flex-direction:column}
+body.tv #sched{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:auto}
+/* Logo in the middle of the header row on a wide screen (TV); on its own row above it when narrower.
+   The logo files are pre-sized for this spot (logo-tv-1x/2x/3x.png) so the TV doesn't shrink a big image. */
 .tvbar{display:none}
-body.tv .tvbar{display:flex;justify-content:center;align-items:center;height:64px;margin:-12px -18px 12px;background:var(--navy-dk);border-bottom:4px solid var(--red)}
-body.tv .tvbar img{display:block;height:48px;width:auto}
-body.tv .shead{flex-wrap:nowrap;align-items:center;margin-bottom:12px}
+body.tv .tvbar{display:flex;justify-content:center;margin:0 0 6px}
+body.tv .tvbar img{display:block;height:72px;width:auto}
+body.tv .shead{flex-wrap:nowrap;align-items:center;margin-bottom:12px;flex:none}
+body.tv .tvbar{flex:none}
+@media (min-width:1500px){
+  body.tv main{position:relative}
+  body.tv .tvbar{position:absolute;top:12px;left:50%;transform:translateX(-50%);margin:0;pointer-events:none}
+  body.tv .tvbar img{height:88px}
+  body.tv .shead{min-height:88px}
+}
 body.tv .shead>.ph{flex:0 0 auto;margin:0}
 body.tv .shead .ph .acts{display:none}
 body.tv .ph h1{font-size:30px}
 body.tv #sfull span{display:inline}body.tv #sfull{width:auto;padding:0 16px}
+@media (max-width:1499px){body.tv #sfull span{display:none}body.tv #sfull{width:44px;padding:0}}
 body.tv .tvclock{display:inline;font:700 29px/1 var(--disp);color:var(--ink);margin-right:8px}
 body.tv .tray,body.tv .cell .add{display:none}
-body.tv .sched{grid-template-columns:minmax(0,1fr)}
-body.tv .board{max-height:calc(100dvh - 164px)}
-body.tv .bgrid{min-height:calc(100dvh - 166px);align-content:stretch}
+body.tv .sched{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
+body.tv .board{flex:1 1 auto;min-height:0;max-height:none}
+body.tv .bgrid{min-height:100%;align-content:stretch}
 body.tv .tk{font-size:15.5px}
 body.tv .tk .n{font-size:22px}
 body.tv .bgrid .rh{font-size:19px}
@@ -699,9 +711,9 @@ body.zv-open{overflow:hidden}
 <div id="toasts" aria-live="polite"></div>
 <div id="print-area"></div>
 
-<script src="config.js?v=2026-12-13.4"></script>
-<script src="vendor/icons.js?v=2026-12-13.4"></script>
+<script src="config.js?v=2026-12-13.5"></script>
+<script src="vendor/icons.js?v=2026-12-13.5"></script>
 <script src="vendor/supabase-2.119.2.js"></script>
-<script src="app.js?v=2026-12-13.4"></script>
+<script src="app.js?v=2026-12-13.5"></script>
 </body>
 </html>

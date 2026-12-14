@@ -1,7 +1,7 @@
 'use strict';
 {
 // Must match <meta name="app-version"> in index.html and the ?v= on its scripts. tests/version.py bump sets all three.
-const APP_VERSION = '2026-12-13.4';
+const APP_VERSION = '2026-12-13.5';
 const CFG = window.SHOP_CONFIG;
 const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
@@ -914,7 +914,7 @@ async function viewSchedule(_, token) {
   let data = null;
   const mode = () => store.get('schedMode', window.innerWidth < 760 ? 'list' : 'board');
   const who = () => store.get('schedWho', isStaff() ? 'all' : 'me');
-  main.innerHTML = `<div class="tvbar"><img src="brand/logo.webp" alt="Vanderbeek Truck Accessories" width="900" height="396"></div><div class="shead">${ph('Schedule', '<span id="wk"></span>', `<button id="addev">${icon('plus')}Add to schedule</button><a class="btn primary" href="#new-wo">${icon('plus')}New work order</a>`)}
+  main.innerHTML = `<div class="tvbar"><img src="brand/logo-tv-1x.png" srcset="brand/logo-tv-1x.png 1x, brand/logo-tv-2x.png 2x, brand/logo-tv-3x.png 3x" alt="Vanderbeek Truck Accessories" width="200" height="88"></div><div class="shead">${ph('Schedule', '<span id="wk"></span>', `<button id="addev">${icon('plus')}Add to schedule</button><a class="btn primary" href="#new-wo">${icon('plus')}New work order</a>`)}
     <div class="toolbar" id="stool"><span class="tvclock" id="tvclock"></span>
       <span class="seg"><button class="icon-only" id="prev" aria-label="Previous week">${icon('left')}</button><button id="thisw">This week</button><button class="icon-only" id="next" aria-label="Next week">${icon('right')}</button></span>
       <span class="grow"></span>
