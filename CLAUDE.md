@@ -42,8 +42,12 @@ connector for the database and WebFetch for the live site.
 
 Navy `#1B2259` top bar with a 4px red `#C5090E` stripe under it. Panels have navy `#262B5C` heading bars;
 sections inside a document (`.sheet`) keep light gray bars. Square corners (`--r: 2px`), flat buttons.
-Fonts are hosted in `fonts/`: Big Shoulders (`--disp`, headings and big numbers) and IBM Plex Sans
-(`--sans` for reading, `--cond` = the same file pinned narrower for buttons, labels, job cards).
+Font: Inter everywhere (Caleb asked 2026-12-13), hosted in `fonts/inter-latin-variable.woff2` (weights 100-900
+plus optical sizes). `--disp` (headings, big numbers, weight 700), `--cond` (buttons, labels, job cards) and
+`--sans` (reading) all point at it. Fixed-width digits only on `.num`, totals and big numbers: Inter's tabular
+setting also widens hyphens ("F - 550"). The QuickBooks-style invoice printout and the voucher checks stay in
+Arial on purpose (QuickBooks look; check paper positions). Full-screen schedule (`body.tv`) shows a navy band
+with the logo centered (`.tvbar`).
 Caleb dislikes anything that looks like generic AI design: no gradients, rounded bubbles, emoji, or
 decoration that doesn't mean something. Write screen text in plain shop words.
 

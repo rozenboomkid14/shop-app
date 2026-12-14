@@ -260,7 +260,7 @@ function printLabels(list, showPrice) {
     : `@page{size:${size.w}in ${size.h}in;margin:0}#print-area .lbl{page-break-after:always;break-after:page}`;
   const labels = list.flatMap(l => Array.from({ length: Math.max(1, l.copies || 1) }, () => labelHtml(l, showPrice))).join('');
   $('#print-area').innerHTML = `<style>${page}
-    #print-area .lbl{width:${size.w}in;height:${size.h}in;padding:0.06in 0.09in;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:Plex,Arial,sans-serif;color:#000}
+    #print-area .lbl{width:${size.w}in;height:${size.h}in;padding:0.06in 0.09in;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:Inter,Arial,sans-serif;color:#000}
     #print-area .l-top{display:flex;justify-content:space-between;gap:6px;font-size:${size.h >= 1.25 ? 12 : 10}pt;line-height:1.1}
     #print-area .l-pn{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
     #print-area .l-desc{font-size:${size.h >= 1.25 ? 8 : 7}pt;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -884,7 +884,7 @@ async function viewSchedule(_, token) {
   let data = null;
   const mode = () => store.get('schedMode', window.innerWidth < 760 ? 'list' : 'board');
   const who = () => store.get('schedWho', isStaff() ? 'all' : 'me');
-  main.innerHTML = `<div class="shead">${ph('Schedule', '<span id="wk"></span>', `<button id="addev">${icon('plus')}Add to schedule</button><a class="btn primary" href="#new-wo">${icon('plus')}New work order</a>`)}
+  main.innerHTML = `<div class="tvbar"><img src="brand/logo.webp" alt="Vanderbeek Truck Accessories" width="900" height="396"></div><div class="shead">${ph('Schedule', '<span id="wk"></span>', `<button id="addev">${icon('plus')}Add to schedule</button><a class="btn primary" href="#new-wo">${icon('plus')}New work order</a>`)}
     <div class="toolbar" id="stool"><span class="tvclock" id="tvclock"></span>
       <span class="seg"><button class="icon-only" id="prev" aria-label="Previous week">${icon('left')}</button><button id="thisw">This week</button><button class="icon-only" id="next" aria-label="Next week">${icon('right')}</button></span>
       <span class="grow"></span>
@@ -1895,7 +1895,7 @@ function printWO(wo, parts, labor = []) {
   const ltotal = labor.reduce((s, l) => s + r2(l.hours * l.rate), 0);
   const tx = taxOf(parts, labor, wo.customers.tax_exempt);
   const isEst = wo.kind === 'estimate' || wo.kind === 'declined';
-  printDoc(`<style>#print-area{font:11pt/1.4 Plex,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin-top:12px}#print-area th,#print-area td{border-bottom:1px solid #999;padding:4px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 20pt/1.1 "Plex Cond",Arial,sans-serif;margin:0}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start}#print-area img{width:2.4in;height:auto}</style>
+  printDoc(`<style>#print-area{font:11pt/1.4 Inter,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin-top:12px}#print-area th,#print-area td{border-bottom:1px solid #999;padding:4px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 20pt/1.1 Inter,Arial,sans-serif;margin:0}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start}#print-area img{width:2.4in;height:auto}</style>
     <div class="hdr"><img src="brand/logo.png" alt="${esc(state.settings.shop_name)}"><div style="text-align:right"><h1>${woWord(wo)} #${wo.id}</h1>${isEst ? '' : esc(STATUS[wo.status]) + '<br>'}${fmtDate((wo.created_at || '').slice(0, 10))}${state.settings.shop_phone ? `<br>${esc(state.settings.shop_phone)}` : ''}</div></div>
     <p><b>${esc(wo.customers.name)}</b><br>${esc(wo.customers.phone || '')}</p>
     <p>${esc(unitLabel(wo.units))}${wo.units?.vin ? `<br>VIN ${esc(wo.units.vin)}` : ''}${wo.mileage ? `<br>${qf(wo.mileage)} miles` : ''}${wo.engine_hours ? `<br>${qf(wo.engine_hours)} engine hours` : ''}${wo.po_number ? `<br>PO ${esc(wo.po_number)}` : ''}</p>
@@ -3379,7 +3379,7 @@ const TIME = {
     };
     const pp = $('#pprint', pane);
     if (pp) pp.onclick = () => {
-      printDoc(`<style>#print-area{font:10.5pt/1.35 Plex,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin:8px 0 18px}#print-area th,#print-area td{border-bottom:1px solid #aaa;padding:3px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 18pt/1.1 "Plex Cond",Arial,sans-serif;margin:0 0 2px}#print-area img{width:2in;float:right}</style>
+      printDoc(`<style>#print-area{font:10.5pt/1.35 Inter,Arial,sans-serif;color:#000}#print-area table{width:100%;border-collapse:collapse;margin:8px 0 18px}#print-area th,#print-area td{border-bottom:1px solid #aaa;padding:3px 6px;text-align:left;background:none}#print-area .r{text-align:right}#print-area h1{font:700 18pt/1.1 Inter,Arial,sans-serif;margin:0 0 2px}#print-area img{width:2in;float:right}</style>
         <img src="brand/logo.png" alt=""><h1>Hours, ${esc(rangeText)}</h1><p>${esc(state.settings.shop_name)}. Overtime after ${qf(state.settings.ot_after || 40)} hours a week.</p>
         <table><thead><tr><th>Employee</th><th class="r">Regular</th><th class="r">Overtime</th><th class="r">Total</th></tr></thead><tbody>${list.map(e => `<tr><td>${esc(e.name)}</td><td class="r">${h2(e.reg)}</td><td class="r">${h2(e.ot)}</td><td class="r">${h2(e.reg + e.ot)}</td></tr>`).join('')}<tr><td><b>Everyone</b></td><td class="r"><b>${h2(T.reg)}</b></td><td class="r"><b>${h2(T.ot)}</b></td><td class="r"><b>${h2(T.reg + T.ot)}</b></td></tr></tbody></table>
         <table><thead><tr><th>Employee</th><th>Date</th><th>In</th><th>Out</th><th class="r">Hours</th><th>Note</th></tr></thead><tbody>${detail.map(d => `<tr><td>${esc(d[0])}</td><td>${esc(fmtDate(d[1]))}</td><td>${esc(d[2])}</td><td>${esc(d[3])}</td><td class="r">${esc(d[4])}</td><td>${esc(d[5])}</td></tr>`).join('')}</tbody></table>`, `Hours ${from} to ${to}`);
@@ -3399,14 +3399,14 @@ async function officeNumbers() {
 }
 
 /* ---------- printing ---------- */
-const PRINT_CSS = `@page{size:letter;margin:0.5in}#print-area{font:10.5pt/1.4 Plex,Arial,sans-serif;color:#000}
+const PRINT_CSS = `@page{size:letter;margin:0.5in}#print-area{font:10.5pt/1.4 Inter,Arial,sans-serif;color:#000}
   #print-area table{width:100%;border-collapse:collapse;margin-top:14px}#print-area th,#print-area td{border-bottom:1px solid #aaa;padding:4px 6px;text-align:left;vertical-align:top;background:none}
   #print-area th{border-bottom:1.5px solid #000;font-weight:700}#print-area .r{text-align:right}#print-area .sec td{font-weight:700;border-bottom:1px solid #000;padding-top:10px}
-  #print-area h1{font:700 22pt/1.1 "Plex Cond",Arial,sans-serif;margin:0 0 4px}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start;gap:24px}
+  #print-area h1{font:700 22pt/1.1 Inter,Arial,sans-serif;margin:0 0 4px}#print-area .hdr{display:flex;justify-content:space-between;align-items:flex-start;gap:24px}
   #print-area .hdr img{width:2.3in;height:auto}#print-area .two{display:flex;gap:28px;margin-top:20px}#print-area .two>div{flex:1}
-  #print-area h3{font:700 9pt/1.2 Plex,Arial,sans-serif;color:#444;margin:0 0 3px}#print-area .tot{width:3.1in;margin:12px 0 0 auto}
+  #print-area h3{font:700 9pt/1.2 Inter,Arial,sans-serif;color:#444;margin:0 0 3px}#print-area .tot{width:3.1in;margin:12px 0 0 auto}
   #print-area .tot div{display:flex;justify-content:space-between;padding:2px 0}#print-area .tot .big{font-size:13pt;font-weight:700;border-top:1.5px solid #000;padding-top:5px;margin-top:4px}
-  #print-area .note{margin-top:24px;font-size:9.5pt;color:#222;white-space:pre-line}#print-area .void{font:700 16pt/1 Plex,Arial,sans-serif;color:#B8070C;border:2px solid #B8070C;padding:4px 10px;display:inline-block;margin-top:8px}`;
+  #print-area .note{margin-top:24px;font-size:9.5pt;color:#222;white-space:pre-line}#print-area .void{font:700 16pt/1 Inter,Arial,sans-serif;color:#B8070C;border:2px solid #B8070C;padding:4px 10px;display:inline-block;margin-top:8px}`;
 // Prints a letter-size document. The page margin is zero so the browser has no room for its own
 // date, time, page title and web address; a spacer row at the top and bottom of every page puts the margins back.
 function printDoc(html, title) {
@@ -3581,7 +3581,7 @@ function paymentDialog(inv, after) {
   const bal = Number(inv.balance);
   const REF = { cash: ['Note', 'Optional'], check: ['Check number', ''], card: ['Last 4 digits or approval code', 'Optional'], other: ['How they paid', 'ACH, Zelle, trade'] };
   let method = 'cash';
-  openDialog(`Payment on invoice #${inv.id}`, `<form id="payf"><p>Balance due <b style="font:800 28px/1 var(--disp)">${money(bal)}</b></p>
+  openDialog(`Payment on invoice #${inv.id}`, `<form id="payf"><p>Balance due <b style="font:700 24px/1 var(--disp)">${money(bal)}</b></p>
     <label>How they paid</label><div class="seg" id="pmeth" style="margin:0 0 14px">${Object.entries(PAY).map(([k, v]) => `<button type="button" data-m="${k}" class="${k === method ? 'on' : ''}">${v}</button>`).join('')}</div>
     <div class="grid2"><div class="field"><label for="pa">Amount</label><input id="pa" name="amount" inputmode="decimal" value="${bal.toFixed(2)}" required></div>
       <div class="field"><label for="pd">Date</label><input id="pd" name="paid_on" type="date" value="${todayStr()}" required></div></div>
@@ -5736,7 +5736,7 @@ async function viewVaultGalaxy(_, token) {
           .nodeCanvasObjectMode(n => (n.hub ? 'after' : undefined))
           .nodeCanvasObject((n, ctx, scale) => {
             const fs = 13 / scale;
-            ctx.font = `600 ${fs}px "IBM Plex Sans", Arial, sans-serif`;
+            ctx.font = `600 ${fs}px Inter, Arial, sans-serif`;
             ctx.fillStyle = '#FFFFFF';
             ctx.textAlign = 'center';
             ctx.fillText(n.name, n.x, n.y + 12 + fs);

@@ -237,7 +237,9 @@ with sync_playwright() as p:
     need(pg.evaluate("document.body.classList.contains('tv')") and not pg.is_visible('#topbar') and pg.is_visible('#tvclock') and not pg.is_visible('.tray') and 'Exit full screen' in pg.inner_text('#sfull'), 'full screen wrong')
     print('TV CLOCK:', pg.inner_text('#tvclock'))
     pg.screenshot(path=_os.path.join(OUT, 's-ipad-tv.png'))
-    pg.set_viewport_size({'width': 1920, 'height': 1080}); pg.wait_for_timeout(300); pg.screenshot(path=_os.path.join(OUT, 's-tv-1080.png')); pg.set_viewport_size({'width': 1180, 'height': 820})
+    pg.set_viewport_size({'width': 1920, 'height': 1080}); pg.wait_for_timeout(300); pg.screenshot(path=_os.path.join(OUT, 's-tv-1080.png'))
+    tv = pg.evaluate("[!!document.querySelector('.tvbar img')?.offsetParent, document.documentElement.scrollHeight, innerHeight, document.querySelector('main').getBoundingClientRect().bottom]"); need(tv[0] and tv[1] <= tv[2] + 1, f'full screen: logo missing or page scrolls {tv}')
+    lg = pg.evaluate("(() => { const r = document.querySelector('.tvbar img').getBoundingClientRect(); return Math.abs(r.left + r.width / 2 - innerWidth / 2) })()"); need(lg < 2, f'logo not centered {lg}'); pg.set_viewport_size({'width': 1180, 'height': 820})
     pg.click('#sfull'); pg.wait_for_timeout(400); need(not pg.evaluate("document.body.classList.contains('tv')") and pg.is_visible('#topbar'), 'exit full screen wrong')
     pg.click('#sfull'); pg.wait_for_timeout(300); ev(pg, 'home', 400); need(not pg.evaluate("document.body.classList.contains('tv')"), 'tv mode stuck after leaving')
     # needs done

@@ -95,7 +95,7 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
 
 ## Phase 6: shop floor
 
-- **Schedule:** "Just me" shows only your own row (techs start there; the office starts on Everyone). Full screen hides the menus and shows just the board with a clock, for a TV or an iPad on the wall. It refreshes itself and moves to the new week on Monday.
+- **Schedule:** "Just me" shows only your own row (techs start there; the office starts on Everyone). Full screen hides the menus and shows just the board with a clock and the Vanderbeek logo centered across the top, for a TV or an iPad on the wall. It refreshes itself and moves to the new week on Monday.
 - **Needs done:** a list of chores and fixes around the shop. Anyone can add to it and check things off; urgent items and anything past due show first. Items can be given to someone, have a due date, and repeat every day, week or month (checking one off puts the next one on the list). Only the office or the person who added an item can delete it. The top five show on the dashboard.
 - **Counter sales:** a plain sale screen (who it's sold to, items scanned, total). Check out makes the sale and opens the payment window right away, and it prints as a sales receipt with the payment method instead of an invoice. Arrived special orders for that customer can be added.
 - **Billing address** on every customer, including ones added from the customer picker. It prints in the Bill To and Sold To boxes.
@@ -108,7 +108,7 @@ Shop management for Vanderbeek Truck Accessories. It runs in a web browser on co
 
 ### Phase 7: Flag fleet look
 - **Look:** navy bar across the top with a red stripe under it, and every page listed down the left side (a narrow menu with small names on iPad portrait). Phones keep the tab bar along the bottom, with "More" for the full menu.
-- **Type:** Big Shoulders for headings and big numbers, IBM Plex Sans for everything else (both hosted with the app). Square corners, flat buttons, navy heading bars on panels.
+- **Type:** Inter for everything, hosted with the app.
 - **Dashboard:** the date and scan box sit in a navy block beside the trucks photo. Office to-do reads like a ledger and only shows for admin and office; the database also refuses money data (invoices, payments, bills, parts orders, money reports) to techs.
 
 ### Phase 8: the Vault
@@ -137,7 +137,7 @@ If you're picking this up in a new chat with Claude, start with `CLAUDE.md`: whe
 - `config.js`: the Supabase project address and publishable key
 - `vendor/`: pinned copies of supabase-js, JsBarcode, html5-qrcode and PapaParse
 - Database and logins: Supabase (Postgres with row-level security). Employee logins are created by the `employees` Edge Function, so the service key never reaches a device.
-- `brand/`: logo and photo; `fonts/`: Big Shoulders and IBM Plex Sans (SIL Open Font License); `vendor/icons.js`: Lucide icons (ISC)
+- `brand/`: logo and photo; `fonts/`: Inter (SIL Open Font License); `vendor/icons.js`: Lucide icons (ISC)
 - `supabase/functions/employees`: the employee login function
 - `supabase/functions/backup`: the weekly backup function
 - Hosting: GitHub Pages from the `main` branch
